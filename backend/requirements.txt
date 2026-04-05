@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+playwright
+playwright-stealth
+google-generativeai
+pandas
+openpyxl
+python-dotenv
+beautifulsoup4
+pydantic
