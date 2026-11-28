@@ -1,79 +1,474 @@
-import os
-import google.generativeai as genai
+import asyncio
 import json
+import os
+import re
+from typing import Any, Dict, List, Optional, Tuple
+
+import httpx
 from dotenv import load_dotenv
 
 load_dotenv()
 
-class AIProcessor:
-    def __init__(self):
-        api_key = os.getenv("GEMINI_API_KEY")
-        if not api_key:
-            # For demo if no key, we'll return mock structured data
-            self.model = None
-            print("WARNING: GEMINI_API_KEY not found. Using fallback mock logic.")
-        else:
-            genai.configure(api_key=api_key)
-            self.model = genai.GenerativeModel('gemini-pro')
+FREE_AI_PROVIDERS: Dict[str, Dict[str, Any]] = {
+    "gemini": {
+        "id": "gemini",
+        "name": "Google Gemini (AI Studio)",
+        "env_var": "GEMINI_API_KEY",
+        "signup_url": "https://aistudio.google.com/apikey",
+        "free_tier": "Free tier with no credit card; ~15 RPM / up to 1,000+ RPD on Flash/Flash-Lite models",
+        "default_model": "gemini-flash-latest",
+        "fallback_models": [
+            "gemini-3.8-flash",
+            "gemini-3.5-flash",
+            "gemini-flash-latest",
+            "gemini-2.5-flash",
+            "gemini-3.1-flash-lite",
+            "gemini-flash-lite-latest",
+        ],
+        "notes": "Recommended default. Best JSON extraction quality and huge context window.",
+    },
+    "groq": {
+        "id": "groq",
+        "name": "Groq Cloud",
+        "env_var": "GROQ_API_KEY",
+        "base_url": "https://api.groq.com/openai/v1",
+        "signup_url": "https://console.groq.com/keys",
+        "free_tier": "Free developer tier (no credit card); ~30 RPM, ultra-fast LPU inference",
+        "default_model": "llama-3.3-70b-versatile",
+        "fallback_models": ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"],
+        "notes": "Fastest response speed (<1s) with OpenAI-compatible API.",
+    },
+    "openrouter": {
+        "id": "openrouter",
+        "name": "OpenRouter (:free models)",
+        "env_var": "OPENROUTER_API_KEY",
+        "base_url": "https://openrouter.ai/api/v1",
+        "signup_url": "https://openrouter.ai/keys",
+        "free_tier": "Free tier (~20 RPM, 50 RPD free; 1,000 RPD after $10 lifetime credit)",
+        "default_model": "meta-llama/llama-3.3-70b-instruct:free",
+        "fallback_models": [
+            "meta-llama/llama-3.3-70b-instruct:free",
+            "google/gemma-3-27b-it:free",
+            "mistralai/mistral-small-3.1-24b-instruct:free",
+        ],
+        "notes": "Aggregates dozens of zero-cost open models tagged with ':free'.",
+    },
+    "cerebras": {
+        "id": "cerebras",
+        "name": "Cerebras Inference",
+        "env_var": "CEREBRAS_API_KEY",
+        "base_url": "https://api.cerebras.ai/v1",
+        "signup_url": "https://cloud.cerebras.ai/",
+        "free_tier": "Free tier with ~1M tokens/day and no credit card required",
+        "default_model": "llama-3.3-70b",
+        "fallback_models": ["llama-3.3-70b", "llama3.1-8b"],
+        "notes": "Generous daily token quota for Llama models.",
+    },
+    "mistral": {
+        "id": "mistral",
+        "name": "Mistral AI (Experiment)",
+        "env_var": "MISTRAL_API_KEY",
+        "base_url": "https://api.mistral.ai/v1",
+        "signup_url": "https://console.mistral.ai/api-keys/",
+        "free_tier": "Free Experiment tier with phone verification (no credit card)",
+        "default_model": "mistral-small-latest",
+        "fallback_models": ["mistral-small-latest", "open-mistral-nemo"],
+        "notes": "Strong structured JSON output on European/global hosting.",
+    },
+    "huggingface": {
+        "id": "huggingface",
+        "name": "Hugging Face Inference",
+        "env_var": "HF_TOKEN",
+        "base_url": "https://router.huggingface.co/v1",
+        "signup_url": "https://huggingface.co/settings/tokens",
+        "free_tier": "Free monthly serverless inference credits with a free HF account",
+        "default_model": "Qwen/Qwen2.5-72B-Instruct",
+        "fallback_models": ["Qwen/Qwen2.5-72B-Instruct", "meta-llama/Llama-3.1-8B-Instruct"],
+        "notes": "Great open-weight fallback using a read-only HF access token.",
+    },
+}
 
-    async def process_listings(self, listings):
-        if not self.model:
-            # Mock structure logic for demonstration
-            return [
-                {
-                    "name": l["title"],
-                    "rent": l["price"],
-                    "location": l["location"],
-                    "beds": "1-3 (Estimated)",
-                    "source": "Facebook",
-                    "short_description": l["raw_text"][:100]
-                }
-                for l in listings
-            ]
+PROVIDER_ORDER = ["gemini", "groq", "openrouter", "cerebras", "mistral", "huggingface"]
 
-        # Process in batches or one by one
-        structured_results = []
-        
-        # We'll create a prompt that takes the raw text and outputs JSON
-        prompt_template = """
-        Extract rental property information from these raw text snippets.
-        Return a valid JSON array of objects with the following keys:
-        - name: Concise title of the property
-        - rent: Numeric rent value with currency symbol (e.g., $1500)
-        - location: Full address or general neighborhood
-        - beds: Number of bedrooms
-        - baths: Number of bathrooms
-        - amenities: Short list of key amenities
-        - source: "Facebook"
-        
-        Snippets:
-        {snippets}
-        
-        JSON:
-        """
-        
-        # Process top 10 for efficiency
-        snippets = "\n---\n".join([l["raw_text"] for l in listings[:10]])
-        
+
+def _is_valid_key(val: Optional[str]) -> bool:
+    if not val:
+        return False
+    low = val.strip().lower()
+    if len(low) < 10:
+        return False
+    placeholders = ("your_api_key", "your_", "replace_me", "example", "xxx")
+    return not any(p in low for p in placeholders)
+
+
+def mask_key(val: Optional[str]) -> str:
+    if not _is_valid_key(val):
+        return ""
+    s = val.strip()
+    if len(s) <= 10:
+        return s[:2] + "..." + s[-2:]
+    return s[:6] + "..." + s[-4:]
+
+
+def _clean_json_payload(text: str) -> Any:
+    cleaned = text.strip()
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s*```$", "", cleaned)
+    start = cleaned.find("[")
+    end = cleaned.rfind("]")
+    if start != -1 and end != -1 and end > start:
+        cleaned = cleaned[start : end + 1]
+    return json.loads(cleaned)
+
+
+def _normalize_amenities(val: Any) -> List[str]:
+    if isinstance(val, list):
+        return [str(x).strip() for x in val if str(x).strip() and str(x).strip().lower() != "n/a"]
+    if isinstance(val, str):
+        if val.strip().lower() in ("", "n/a", "none", "not specified"):
+            return []
+        return [p.strip() for p in val.split(",") if p.strip()]
+    return []
+
+
+def _heuristic_enrich(raw_item: Dict) -> Dict:
+    """Zero-key deterministic fallback that preserves all real scraped fields accurately."""
+    raw_text = raw_item.get("raw_text", "")
+    title = raw_item.get("title", "Rental Property")
+    furnishing = raw_item.get("furnishing", "N/A")
+    area_sqft = raw_item.get("area_sqft", "N/A")
+    beds = str(raw_item.get("beds", "N/A"))
+    baths = str(raw_item.get("baths", "N/A"))
+
+    if beds == "N/A":
+        m = re.search(r"(\d+)\s*(?:bhk|bed|br\b)", raw_text + " " + title, re.IGNORECASE)
+        if m:
+            beds = m.group(1)
+    if baths == "N/A":
+        m = re.search(r"(\d+)\s*bath", raw_text, re.IGNORECASE)
+        if m:
+            baths = m.group(1)
+
+    amenities = _normalize_amenities(raw_item.get("amenities"))
+    amenity_keywords = [
+        "Parking", "Gym", "Lift", "Elevator", "Security", "Power Backup",
+        "Swimming Pool", "Balcony", "WiFi", "AC", "Air Conditioning",
+        "Club House", "Garden", "No Brokerage", "Gated Community",
+    ]
+    low = raw_text.lower()
+    for kw in amenity_keywords:
+        if kw.lower() in low and not any(kw.lower() in a.lower() for a in amenities):
+            amenities.append(kw)
+
+    listed_by = raw_item.get("listed_by", "N/A")
+    if listed_by == "N/A":
+        if "owner" in low or "no brokerage" in low:
+            listed_by = "By Owner"
+        elif "agent" in low or "broker" in low or "dealer" in low:
+            listed_by = "By Agent"
+
+    summary_parts = []
+    if beds != "N/A":
+        summary_parts.append(f"{beds} BHK")
+    if furnishing != "N/A":
+        summary_parts.append(furnishing)
+    if area_sqft != "N/A":
+        summary_parts.append(area_sqft)
+    summary = " • ".join(summary_parts) if summary_parts else title[:90]
+
+    return {
+        "name": title,
+        "rent": raw_item.get("price", "N/A"),
+        "rent_value": raw_item.get("rent_value"),
+        "location": raw_item.get("location", "N/A"),
+        "address": raw_item.get("address", raw_item.get("location", "Not specified")),
+        "beds": beds,
+        "baths": baths,
+        "area_sqft": area_sqft,
+        "furnishing": furnishing,
+        "amenities": amenities[:8],
+        "listed_by": listed_by,
+        "property_type": raw_item.get("property_type", "Apartment"),
+        "posted_date": raw_item.get("posted_date", "Recent"),
+        "source": raw_item.get("source", "Web"),
+        "link": raw_item.get("link", ""),
+        "ai_summary": summary,
+    }
+
+
+_CACHED_GEMINI_MODELS: Optional[List[str]] = None
+
+
+def _pick_gemini_models(client) -> List[str]:
+    """Discover live generateContent Gemini models ordered by preference (cached)."""
+    global _CACHED_GEMINI_MODELS
+    if _CACHED_GEMINI_MODELS:
+        return _CACHED_GEMINI_MODELS
+
+    preferred = [
+        "gemini-flash-latest",
+        "gemini-3.5-flash",
+        "gemini-2.5-flash",
+        "gemini-3.1-flash-lite",
+        "gemini-3.8-flash",
+        "gemini-flash-lite-latest",
+    ]
+    try:
+        available = set()
+        for m in client.models.list():
+            name = getattr(m, "name", "").replace("models/", "")
+            actions = getattr(m, "supported_actions", getattr(m, "supported_generation_methods", [])) or []
+            if "generateContent" in actions:
+                available.add(name)
+        ordered = [cand for cand in preferred if cand in available]
+        for name in sorted(available):
+            if name not in ordered and "flash" in name and "tts" not in name and "image" not in name and "live" not in name:
+                ordered.append(name)
+        if ordered:
+            _CACHED_GEMINI_MODELS = ordered[:3]
+            return _CACHED_GEMINI_MODELS
+    except Exception:
+        pass
+    return ["gemini-flash-latest", "gemini-2.5-flash", "gemini-3.1-flash-lite"]
+
+
+async def test_provider_connection(provider: str, api_key: str) -> Dict[str, Any]:
+    """Verify an API key against the chosen free AI provider."""
+    provider = provider.lower()
+    if provider not in FREE_AI_PROVIDERS:
+        return {"ok": False, "error": f"Unknown provider: {provider}"}
+    if not _is_valid_key(api_key):
+        return {"ok": False, "error": "Invalid or placeholder API key."}
+
+    if provider == "gemini":
+        def _run():
+            from google import genai
+            client = genai.Client(api_key=api_key.strip())
+            last_err = None
+            for model in _pick_gemini_models(client):
+                try:
+                    resp = client.models.generate_content(model=model, contents="Reply with OK")
+                    return model, (resp.text or "").strip()
+                except Exception as exc:
+                    last_err = exc
+            raise last_err or RuntimeError("No Gemini model succeeded")
+
         try:
-            response = self.model.generate_content(prompt_template.format(snippets=snippets))
-            # Clean response text from potential markdown block indicators
-            text = response.text.replace("```json", "").replace("```", "").strip()
-            structured_results = json.loads(text)
+            model, reply = await asyncio.get_event_loop().run_in_executor(None, _run)
+            return {"ok": True, "provider": provider, "model": model, "reply": reply[:40]}
         except Exception as e:
-            print(f"Error calling Gemini: {e}")
-            # Fallback to simple parsing
-            structured_results = [
-                {
-                    "name": l["title"],
-                    "rent": l["price"],
-                    "location": l["location"],
-                    "beds": "N/A",
-                    "baths": "N/A",
-                    "amenities": [],
-                    "source": "Facebook"
-                }
-                for l in listings
-            ]
-            
-        return structured_results
+            return {"ok": False, "provider": provider, "error": str(e)}
+
+    cfg = FREE_AI_PROVIDERS[provider]
+    headers = {"Authorization": f"Bearer {api_key.strip()}", "Content-Type": "application/json"}
+    if provider == "openrouter":
+        headers["HTTP-Referer"] = "http://localhost:5173"
+        headers["X-Title"] = "RentalAgent.ai"
+
+    last_err = "Request failed"
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        for model in cfg["fallback_models"]:
+            try:
+                resp = await client.post(
+                    f"{cfg['base_url']}/chat/completions",
+                    headers=headers,
+                    json={
+                        "model": model,
+                        "messages": [{"role": "user", "content": "Reply with OK"}],
+                        "max_tokens": 10,
+                    },
+                )
+                if resp.status_code == 200:
+                    data = resp.json()
+                    reply = data["choices"][0]["message"]["content"]
+                    return {"ok": True, "provider": provider, "model": model, "reply": reply[:40]}
+                last_err = f"{resp.status_code}: {resp.text[:180]}"
+            except Exception as e:
+                last_err = str(e)
+    return {"ok": False, "provider": provider, "error": last_err}
+
+
+class AIProcessor:
+    def __init__(
+        self,
+        preferred_provider: Optional[str] = None,
+        api_key_override: Optional[str] = None,
+    ):
+        load_dotenv(override=True)
+        self.preferred_provider = (preferred_provider or os.getenv("AI_PROVIDER") or "auto").lower()
+        self.api_key_override = api_key_override.strip() if api_key_override else None
+        self.last_provider_used = "heuristic"
+        self.last_model_used = "built-in"
+
+    def _candidate_providers(self) -> List[Tuple[str, str]]:
+        candidates: List[Tuple[str, str]] = []
+        if self.preferred_provider and self.preferred_provider not in ("auto", "heuristic"):
+            if self.api_key_override and _is_valid_key(self.api_key_override):
+                candidates.append((self.preferred_provider, self.api_key_override))
+            else:
+                env_var = FREE_AI_PROVIDERS.get(self.preferred_provider, {}).get("env_var", "")
+                key = os.getenv(env_var, "")
+                if _is_valid_key(key):
+                    candidates.append((self.preferred_provider, key.strip()))
+
+        if self.preferred_provider != "heuristic":
+            for pid in PROVIDER_ORDER:
+                if any(p == pid for p, _ in candidates):
+                    continue
+                env_var = FREE_AI_PROVIDERS[pid]["env_var"]
+                key = os.getenv(env_var, "")
+                if _is_valid_key(key):
+                    candidates.append((pid, key.strip()))
+        return candidates
+
+    def _build_prompt(self, batch: List[Dict]) -> str:
+        compact_items = [
+            {
+                "idx": i,
+                "title": item.get("title", ""),
+                "price": item.get("price", ""),
+                "location": item.get("location", ""),
+                "address": item.get("address", ""),
+                "beds": item.get("beds", "N/A"),
+                "baths": item.get("baths", "N/A"),
+                "area_sqft": item.get("area_sqft", "N/A"),
+                "furnishing": item.get("furnishing", "N/A"),
+                "listed_by": item.get("listed_by", "N/A"),
+                "source": item.get("source", ""),
+                "raw_text": item.get("raw_text", "")[:450],
+            }
+            for i, item in enumerate(batch)
+        ]
+        return (
+            "Normalize and enrich these rental property listings. "
+            "Return ONLY a valid JSON array with one object per listing in the exact same order, "
+            "each containing these exact keys:\n"
+            '- "idx": integer matching input idx\n'
+            '- "name": concise, clean property title\n'
+            '- "rent": clean rent string with currency symbol (e.g. "₹25,000/mo" or "$2,100/mo")\n'
+            '- "location": clean neighborhood and city (e.g. "Hinjewadi, Pune")\n'
+            '- "address": society/building + neighborhood if present, else clean location\n'
+            '- "beds": bedroom/BHK number as string (e.g. "2") or "N/A"\n'
+            '- "baths": bathroom count as string (e.g. "2") or "N/A"\n'
+            '- "area_sqft": area string (e.g. "897 sqft") or "N/A"\n'
+            '- "furnishing": one of "Furnished", "Semi-Furnished", "Unfurnished", or "N/A"\n'
+            '- "amenities": JSON array of 2-6 concise amenity strings\n'
+            '- "listed_by": "By Owner" or "By Agent" or "N/A"\n'
+            '- "ai_summary": crisp 1-sentence highlight (max 18 words) summarizing key value\n\n'
+            f"Listings:\n{json.dumps(compact_items, ensure_ascii=False)}"
+        )
+
+    async def _call_gemini(self, api_key: str, prompt: str) -> Tuple[str, str]:
+        loop = asyncio.get_event_loop()
+
+        def _init_and_pick():
+            from google import genai
+            from google.genai import types
+
+            c = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=15000))
+            return c, _pick_gemini_models(c)
+
+        client, models = await asyncio.wait_for(loop.run_in_executor(None, _init_and_pick), timeout=12.0)
+
+        last_err = None
+        for model in models:
+            try:
+                resp = await asyncio.wait_for(
+                    loop.run_in_executor(
+                        None, lambda m=model: client.models.generate_content(model=m, contents=prompt)
+                    ),
+                    timeout=18.0,
+                )
+                return model, resp.text or ""
+            except Exception as exc:
+                last_err = exc
+                continue
+        raise last_err or RuntimeError("All Gemini candidate models failed")
+
+    async def _call_openai_compat(self, provider: str, api_key: str, prompt: str) -> Tuple[str, str]:
+        cfg = FREE_AI_PROVIDERS[provider]
+        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+        if provider == "openrouter":
+            headers["HTTP-Referer"] = "http://localhost:5173"
+            headers["X-Title"] = "RentalAgent.ai"
+
+        last_err = None
+        async with httpx.AsyncClient(timeout=35.0) as client:
+            for model in cfg["fallback_models"]:
+                try:
+                    resp = await client.post(
+                        f"{cfg['base_url']}/chat/completions",
+                        headers=headers,
+                        json={
+                            "model": model,
+                            "messages": [
+                                {"role": "system", "content": "You output strictly valid JSON arrays without markdown."},
+                                {"role": "user", "content": prompt},
+                            ],
+                            "temperature": 0.1,
+                        },
+                    )
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        return model, data["choices"][0]["message"]["content"]
+                    last_err = RuntimeError(f"{provider} {resp.status_code}: {resp.text[:160]}")
+                except Exception as e:
+                    last_err = e
+        raise last_err or RuntimeError(f"{provider} call failed")
+
+    async def _process_batch(self, batch: List[Dict], candidates: List[Tuple[str, str]]) -> List[Dict]:
+        if not candidates or self.preferred_provider == "heuristic":
+            self.last_provider_used = "heuristic"
+            self.last_model_used = "built-in"
+            return [_heuristic_enrich(item) for item in batch]
+
+        prompt = self._build_prompt(batch)
+        for provider, api_key in candidates:
+            try:
+                if provider == "gemini":
+                    model, raw_text = await self._call_gemini(api_key, prompt)
+                else:
+                    model, raw_text = await self._call_openai_compat(provider, api_key, prompt)
+
+                parsed = _clean_json_payload(raw_text)
+                if not isinstance(parsed, list):
+                    continue
+
+                self.last_provider_used = provider
+                self.last_model_used = model
+
+                merged: List[Dict] = []
+                by_idx = {p.get("idx"): p for p in parsed if isinstance(p, dict) and "idx" in p}
+                for i, orig in enumerate(batch):
+                    base = _heuristic_enrich(orig)
+                    ai_item = by_idx.get(i, parsed[i] if i < len(parsed) and isinstance(parsed[i], dict) else {})
+                    for k in ("name", "rent", "location", "address", "beds", "baths", "area_sqft", "furnishing", "listed_by", "ai_summary"):
+                        val = ai_item.get(k)
+                        if val and str(val).strip() and str(val).strip().lower() not in ("n/a", "none", "unknown"):
+                            base[k] = str(val).strip()
+                    ai_amenities = _normalize_amenities(ai_item.get("amenities"))
+                    if ai_amenities:
+                        base["amenities"] = ai_amenities[:8]
+                    merged.append(base)
+                return merged
+            except Exception as e:
+                print(f"[AI] Provider '{provider}' failed: {e}")
+                continue
+
+        self.last_provider_used = "heuristic"
+        self.last_model_used = "built-in"
+        return [_heuristic_enrich(item) for item in batch]
+
+    async def process_listings(self, listings: List[Dict]) -> List[Dict]:
+        if not listings:
+            return []
+
+        candidates = self._candidate_providers()
+        batch_size = 12
+        batches = [listings[i : i + batch_size] for i in range(0, len(listings), batch_size)]
+
+        results: List[Dict] = []
+        for batch in batches:
+            enriched = await self._process_batch(batch, candidates)
+            results.extend(enriched)
+        return results

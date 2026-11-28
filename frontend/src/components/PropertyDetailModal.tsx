@@ -1,0 +1,177 @@
+import React from 'react';
+import {
+  Building2,
+  Calendar,
+  ExternalLink,
+  Layers,
+  MapPin,
+  Maximize2,
+  Sofa,
+  Sparkles,
+  UserCheck,
+  X,
+} from 'lucide-react';
+import { Property } from '../types';
+
+interface Props {
+  property: Property | null;
+  onClose: () => void;
+}
+
+export const PropertyDetailModal: React.FC<Props> = ({ property, onClose }) => {
+  if (!property) return null;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+      <div className="w-full max-w-2xl rounded-3xl bg-[#0b1120] border border-white/15 shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+        <div className="p-6 border-b border-white/10 flex items-start justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] uppercase tracking-widest font-bold px-2.5 py-1 rounded-full bg-blue-500/20 text-blue-300">
+                {property.source}
+              </span>
+              {property.listed_by && property.listed_by !== 'N/A' && (
+                <span
+                  className={`text-[11px] font-bold px-2.5 py-1 rounded-full ${
+                    property.listed_by === 'By Owner'
+                      ? 'bg-emerald-500/20 text-emerald-300'
+                      : 'bg-purple-500/20 text-purple-300'
+                  }`}
+                >
+                  {property.listed_by}
+                </span>
+              )}
+              {property.posted_date && (
+                <span className="text-xs text-slate-400 flex items-center gap-1">
+                  <Calendar className="w-3.5 h-3.5" /> {property.posted_date}
+                </span>
+              )}
+            </div>
+            <h2 className="text-xl font-bold text-white pt-1">{property.name}</h2>
+          </div>
+          <button
+            onClick={onClose}
+            className="p-2 rounded-xl hover:bg-white/10 text-slate-400 hover:text-white transition-colors"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="p-6 space-y-6 max-h-[75vh] overflow-y-auto">
+          {/* Price + Location */}
+          <div className="flex flex-wrap items-center justify-between gap-4 p-4 rounded-2xl bg-white/[0.04] border border-white/10">
+            <div>
+              <p className="text-xs uppercase tracking-wider text-slate-400">Monthly Rent</p>
+              <p className="text-3xl font-extrabold text-white">{property.rent}</p>
+            </div>
+            <div className="text-right">
+              <p className="text-xs uppercase tracking-wider text-slate-400">Location</p>
+              <p className="text-sm font-semibold text-blue-300 flex items-center justify-end gap-1">
+                <MapPin className="w-4 h-4 shrink-0" />
+                {property.location}
+              </p>
+            </div>
+          </div>
+
+          {/* Specs Grid */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="p-3.5 rounded-2xl bg-slate-900/70 border border-white/5">
+              <p className="text-xs text-slate-400 flex items-center gap-1">
+                <Building2 className="w-3.5 h-3.5 text-blue-400" /> Beds / BHK
+              </p>
+              <p className="text-base font-bold text-white mt-1">{property.beds || 'N/A'}</p>
+            </div>
+            <div className="p-3.5 rounded-2xl bg-slate-900/70 border border-white/5">
+              <p className="text-xs text-slate-400 flex items-center gap-1">
+                <Layers className="w-3.5 h-3.5 text-cyan-400" /> Bathrooms
+              </p>
+              <p className="text-base font-bold text-white mt-1">{property.baths || 'N/A'}</p>
+            </div>
+            <div className="p-3.5 rounded-2xl bg-slate-900/70 border border-white/5">
+              <p className="text-xs text-slate-400 flex items-center gap-1">
+                <Maximize2 className="w-3.5 h-3.5 text-emerald-400" /> Area
+              </p>
+              <p className="text-base font-bold text-white mt-1">{property.area_sqft || 'N/A'}</p>
+            </div>
+            <div className="p-3.5 rounded-2xl bg-slate-900/70 border border-white/5">
+              <p className="text-xs text-slate-400 flex items-center gap-1">
+                <Sofa className="w-3.5 h-3.5 text-purple-400" /> Furnishing
+              </p>
+              <p className="text-base font-bold text-white mt-1">{property.furnishing || 'N/A'}</p>
+            </div>
+          </div>
+
+          {/* Address */}
+          {property.address && (
+            <div className="space-y-1.5">
+              <h3 className="text-xs uppercase tracking-widest font-semibold text-slate-400">
+                Address & Society
+              </h3>
+              <p className="text-sm text-slate-200 bg-white/[0.03] p-3.5 rounded-xl border border-white/5">
+                {property.address}
+              </p>
+            </div>
+          )}
+
+          {/* AI Summary */}
+          {property.ai_summary && (
+            <div className="space-y-1.5">
+              <h3 className="text-xs uppercase tracking-widest font-semibold text-purple-300 flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5" /> AI Summary
+              </h3>
+              <p className="text-sm text-slate-200 bg-purple-500/10 p-3.5 rounded-xl border border-purple-500/20">
+                {property.ai_summary}
+              </p>
+            </div>
+          )}
+
+          {/* Amenities */}
+          <div className="space-y-2">
+            <h3 className="text-xs uppercase tracking-widest font-semibold text-slate-400">
+              Amenities & Highlights
+            </h3>
+            {property.amenities && property.amenities.length > 0 ? (
+              <div className="flex flex-wrap gap-2">
+                {property.amenities.map((am, i) => (
+                  <span
+                    key={i}
+                    className="px-3 py-1.5 rounded-xl bg-white/5 border border-white/10 text-xs font-medium text-slate-200"
+                  >
+                    {am}
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500">No extra amenities listed.</p>
+            )}
+          </div>
+        </div>
+
+        <div className="p-5 border-t border-white/10 flex items-center justify-between bg-slate-950/60">
+          <span className="text-xs text-slate-400 flex items-center gap-1.5">
+            <UserCheck className="w-4 h-4 text-emerald-400" />
+            Verify details directly on source before booking.
+          </span>
+          <div className="flex gap-2">
+            <button
+              onClick={onClose}
+              className="px-4 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-sm font-medium text-slate-300"
+            >
+              Close
+            </button>
+            {property.link && (
+              <a
+                href={property.link}
+                target="_blank"
+                rel="noreferrer"
+                className="px-5 py-2.5 rounded-xl premium-gradient text-sm font-bold text-white flex items-center gap-2 hover:opacity-90"
+              >
+                Open Listing <ExternalLink className="w-4 h-4" />
+              </a>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

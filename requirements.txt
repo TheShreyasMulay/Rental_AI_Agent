@@ -1,8 +1,10 @@
 fastapi
 uvicorn[standard]
+httpx
+openai
 playwright
 playwright-stealth
-google-generativeai
+google-genai
 pandas
 openpyxl
 python-dotenv
