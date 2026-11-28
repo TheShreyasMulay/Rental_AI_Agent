@@ -1,10 +1,13 @@
 fastapi
-uvicorn
+uvicorn[standard]
+httpx
+openai
 playwright
 playwright-stealth
-google-generativeai
+google-genai
 pandas
 openpyxl
 python-dotenv
 beautifulsoup4
 pydantic
+watchfiles

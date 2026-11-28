@@ -1,5 +1,13 @@
 .venv
-.env 
+.env
 __pycache__
 .vscode
 node_modules
+frontend/dist
+downloads/*.xlsx
+downloads/*.csv
+downloads/jobs_history.json
+results/
+test_results/
+debug_*.png
+debug_*.txt
