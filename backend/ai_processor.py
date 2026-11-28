@@ -199,11 +199,11 @@ def _heuristic_enrich(raw_item: Dict) -> Dict:
 _CACHED_GEMINI_MODELS: Optional[List[str]] = None
 
 
-def _pick_gemini_models(client) -> List[str]:
+def _pick_gemini_models(client, force_refresh: bool = False) -> List[str]:
     """Discover live generateContent Gemini models ordered by preference (cached)."""
     global _CACHED_GEMINI_MODELS
-    if _CACHED_GEMINI_MODELS:
-        return _CACHED_GEMINI_MODELS
+    if _CACHED_GEMINI_MODELS and not force_refresh:
+        return list(_CACHED_GEMINI_MODELS)
 
     preferred = [
         "gemini-flash-latest",
@@ -225,10 +225,11 @@ def _pick_gemini_models(client) -> List[str]:
             if name not in ordered and "flash" in name and "tts" not in name and "image" not in name and "live" not in name:
                 ordered.append(name)
         if ordered:
-            _CACHED_GEMINI_MODELS = ordered[:3]
-            return _CACHED_GEMINI_MODELS
+            _CACHED_GEMINI_MODELS = ordered[:4]
+            return list(_CACHED_GEMINI_MODELS)
     except Exception:
         pass
+    _CACHED_GEMINI_MODELS = None
     return ["gemini-flash-latest", "gemini-2.5-flash", "gemini-3.1-flash-lite"]
 
 
@@ -242,10 +243,22 @@ async def test_provider_connection(provider: str, api_key: str) -> Dict[str, Any
 
     if provider == "gemini":
         def _run():
+            global _CACHED_GEMINI_MODELS
             from google import genai
             client = genai.Client(api_key=api_key.strip())
             last_err = None
-            for model in _pick_gemini_models(client):
+            models = _pick_gemini_models(client)
+            for model in models:
+                try:
+                    resp = client.models.generate_content(model=model, contents="Reply with OK")
+                    return model, (resp.text or "").strip()
+                except Exception as exc:
+                    last_err = exc
+            # Refresh once if cached candidates failed
+            _CACHED_GEMINI_MODELS = None
+            for model in _pick_gemini_models(client, force_refresh=True):
+                if model in models:
+                    continue
                 try:
                     resp = client.models.generate_content(model=model, contents="Reply with OK")
                     return model, (resp.text or "").strip()
@@ -294,7 +307,7 @@ class AIProcessor:
         preferred_provider: Optional[str] = None,
         api_key_override: Optional[str] = None,
     ):
-        load_dotenv(override=True)
+        load_dotenv(override=False)
         self.preferred_provider = (preferred_provider or os.getenv("AI_PROVIDER") or "auto").lower()
         self.api_key_override = api_key_override.strip() if api_key_override else None
         self.last_provider_used = "heuristic"
@@ -383,6 +396,28 @@ class AIProcessor:
             except Exception as exc:
                 last_err = exc
                 continue
+
+        # Invalidate cache and try newly discovered models once
+        global _CACHED_GEMINI_MODELS
+        _CACHED_GEMINI_MODELS = None
+        refreshed = await asyncio.wait_for(
+            loop.run_in_executor(None, lambda: _pick_gemini_models(client, force_refresh=True)),
+            timeout=8.0,
+        )
+        for model in refreshed:
+            if model in models:
+                continue
+            try:
+                resp = await asyncio.wait_for(
+                    loop.run_in_executor(
+                        None, lambda m=model: client.models.generate_content(model=m, contents=prompt)
+                    ),
+                    timeout=18.0,
+                )
+                return model, resp.text or ""
+            except Exception as exc:
+                last_err = exc
+                continue
         raise last_err or RuntimeError("All Gemini candidate models failed")
 
     async def _call_openai_compat(self, provider: str, api_key: str, prompt: str) -> Tuple[str, str]:
@@ -416,11 +451,11 @@ class AIProcessor:
                     last_err = e
         raise last_err or RuntimeError(f"{provider} call failed")
 
-    async def _process_batch(self, batch: List[Dict], candidates: List[Tuple[str, str]]) -> List[Dict]:
+    async def _process_batch_with_meta(
+        self, batch: List[Dict], candidates: List[Tuple[str, str]]
+    ) -> Tuple[List[Dict], str, str]:
         if not candidates or self.preferred_provider == "heuristic":
-            self.last_provider_used = "heuristic"
-            self.last_model_used = "built-in"
-            return [_heuristic_enrich(item) for item in batch]
+            return [_heuristic_enrich(item) for item in batch], "heuristic", "built-in"
 
         prompt = self._build_prompt(batch)
         for provider, api_key in candidates:
@@ -431,36 +466,56 @@ class AIProcessor:
                     model, raw_text = await self._call_openai_compat(provider, api_key, prompt)
 
                 parsed = _clean_json_payload(raw_text)
-                if not isinstance(parsed, list):
+                if not isinstance(parsed, list) or not parsed:
                     continue
 
-                self.last_provider_used = provider
-                self.last_model_used = model
+                by_idx = {
+                    p["idx"]: p
+                    for p in parsed
+                    if isinstance(p, dict) and type(p.get("idx")) is int
+                }
+                positional_ok = not by_idx and len(parsed) == len(batch)
 
                 merged: List[Dict] = []
-                by_idx = {p.get("idx"): p for p in parsed if isinstance(p, dict) and "idx" in p}
+                usable_rows = 0
                 for i, orig in enumerate(batch):
                     base = _heuristic_enrich(orig)
-                    ai_item = by_idx.get(i, parsed[i] if i < len(parsed) and isinstance(parsed[i], dict) else {})
-                    for k in ("name", "rent", "location", "address", "beds", "baths", "area_sqft", "furnishing", "listed_by", "ai_summary"):
-                        val = ai_item.get(k)
-                        if val and str(val).strip() and str(val).strip().lower() not in ("n/a", "none", "unknown"):
-                            base[k] = str(val).strip()
-                    ai_amenities = _normalize_amenities(ai_item.get("amenities"))
-                    if ai_amenities:
-                        base["amenities"] = ai_amenities[:8]
+                    if by_idx:
+                        ai_item = by_idx.get(i)
+                    elif positional_ok and isinstance(parsed[i], dict):
+                        ai_item = parsed[i]
+                    else:
+                        ai_item = None
+
+                    if isinstance(ai_item, dict) and ai_item:
+                        row_updated = False
+                        for k in ("name", "rent", "location", "address", "beds", "baths", "area_sqft", "furnishing", "listed_by", "ai_summary"):
+                            val = ai_item.get(k)
+                            if val and str(val).strip() and str(val).strip().lower() not in ("n/a", "none", "unknown"):
+                                base[k] = str(val).strip()
+                                row_updated = True
+                        ai_amenities = _normalize_amenities(ai_item.get("amenities"))
+                        if ai_amenities:
+                            base["amenities"] = ai_amenities[:8]
+                            row_updated = True
+                        if row_updated:
+                            usable_rows += 1
                     merged.append(base)
-                return merged
+
+                if usable_rows == 0:
+                    continue
+
+                return merged, provider, model
             except Exception as e:
                 print(f"[AI] Provider '{provider}' failed: {e}")
                 continue
 
-        self.last_provider_used = "heuristic"
-        self.last_model_used = "built-in"
-        return [_heuristic_enrich(item) for item in batch]
+        return [_heuristic_enrich(item) for item in batch], "heuristic", "built-in"
 
     async def process_listings(self, listings: List[Dict]) -> List[Dict]:
         if not listings:
+            self.last_provider_used = "none"
+            self.last_model_used = "none"
             return []
 
         candidates = self._candidate_providers()
@@ -468,7 +523,22 @@ class AIProcessor:
         batches = [listings[i : i + batch_size] for i in range(0, len(listings), batch_size)]
 
         results: List[Dict] = []
+        used_pairs: List[Tuple[str, str]] = []
         for batch in batches:
-            enriched = await self._process_batch(batch, candidates)
+            if not candidates or self.preferred_provider == "heuristic":
+                enriched = [_heuristic_enrich(item) for item in batch]
+                prov, mod = "heuristic", "built-in"
+            else:
+                enriched, prov, mod = await self._process_batch_with_meta(batch, candidates)
             results.extend(enriched)
+            used_pairs.append((prov, mod))
+
+        unique_pairs = list(dict.fromkeys(used_pairs))
+        if len(unique_pairs) == 1:
+            self.last_provider_used, self.last_model_used = unique_pairs[0]
+        else:
+            providers_only = list(dict.fromkeys(p for p, _ in unique_pairs))
+            models_only = list(dict.fromkeys(m for _, m in unique_pairs))
+            self.last_provider_used = " + ".join(providers_only)
+            self.last_model_used = " + ".join(models_only)
         return results

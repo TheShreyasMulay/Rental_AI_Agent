@@ -1,13 +1,14 @@
 import asyncio
 import json
 import os
+import secrets
 import statistics
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from dotenv import load_dotenv, set_key
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Query
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
@@ -27,8 +28,9 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ENV_PATH = os.path.join(BASE_DIR, ".env")
 DOWNLOADS_DIR = os.path.join(BASE_DIR, "downloads")
 HISTORY_PATH = os.path.join(DOWNLOADS_DIR, "jobs_history.json")
+MAX_RETAINED_TERMINAL_JOBS = 15
 
-load_dotenv(ENV_PATH)
+load_dotenv(ENV_PATH, override=False)
 os.makedirs(DOWNLOADS_DIR, exist_ok=True)
 
 app = FastAPI(title="Rental Property Agent API", version="2.0.0")
@@ -43,28 +45,61 @@ app.add_middleware(
 jobs: Dict[str, Dict[str, Any]] = {}
 
 
+def _is_terminal(status: Optional[str]) -> bool:
+    return status in ("completed", "failed")
+
+
+def _delete_job_files(job_id: str) -> None:
+    for ext in ("xlsx", "csv"):
+        path = os.path.join(DOWNLOADS_DIR, f"{job_id}.{ext}")
+        if os.path.exists(path):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+
 def _load_history() -> None:
-    if os.path.exists(HISTORY_PATH):
-        try:
-            with open(HISTORY_PATH, "r", encoding="utf-8") as f:
-                saved = json.load(f)
-            if isinstance(saved, dict):
-                jobs.update(saved)
-        except Exception as e:
-            print(f"[History] Could not load jobs history: {e}")
+    if not os.path.exists(HISTORY_PATH):
+        return
+    try:
+        with open(HISTORY_PATH, "r", encoding="utf-8") as f:
+            saved = json.load(f)
+        if not isinstance(saved, dict):
+            return
+        for jid, record in saved.items():
+            if not isinstance(record, dict):
+                continue
+            if not _is_terminal(record.get("status")):
+                record["status"] = "failed"
+                record["progress_pct"] = 100
+                record["error"] = "Interrupted by server restart."
+            jobs[jid] = record
+    except Exception as e:
+        print(f"[History] Could not load jobs history: {e}")
 
 
 def _save_history() -> None:
     try:
-        # Keep only latest 15 jobs on disk
-        ordered = sorted(
-            jobs.values(),
+        # Retain all active jobs in memory and at most MAX_RETAINED_TERMINAL_JOBS terminal jobs
+        terminal = sorted(
+            [j for j in jobs.values() if _is_terminal(j.get("status"))],
             key=lambda j: j.get("created_at", ""),
             reverse=True,
-        )[:15]
-        compact = {j["id"]: j for j in ordered if "id" in j}
+        )
+        for evicted in terminal[MAX_RETAINED_TERMINAL_JOBS:]:
+            eid = evicted.get("id")
+            if eid:
+                jobs.pop(eid, None)
+                _delete_job_files(eid)
+
+        snapshot = {
+            j["id"]: j
+            for j in sorted(jobs.values(), key=lambda x: x.get("created_at", ""), reverse=True)[:MAX_RETAINED_TERMINAL_JOBS]
+            if "id" in j
+        }
         with open(HISTORY_PATH, "w", encoding="utf-8") as f:
-            json.dump(compact, f, ensure_ascii=False, indent=2)
+            json.dump(snapshot, f, ensure_ascii=False, indent=2)
     except Exception as e:
         print(f"[History] Could not save jobs history: {e}")
 
@@ -95,14 +130,40 @@ class AITestRequest(BaseModel):
     api_key: Optional[str] = None
 
 
+def _require_admin_if_configured(x_admin_token: Optional[str]) -> None:
+    expected = os.getenv("APP_ADMIN_TOKEN", "").strip()
+    if expected and not secrets.compare_digest(x_admin_token or "", expected):
+        raise HTTPException(status_code=403, detail="Invalid or missing X-Admin-Token")
+
+
+def _check_job_access(job: Dict[str, Any], client_id: Optional[str]) -> None:
+    owner_id = job.get("owner_id")
+    if owner_id and owner_id != client_id:
+        raise HTTPException(status_code=403, detail="Access denied for this job")
+
+
+def _detect_currency(rent_str: str, fallback: str) -> str:
+    for sym in ("₹", "£", "€", "$"):
+        if sym in (rent_str or ""):
+            return sym
+    return fallback
+
+
 def _compute_summary(results: List[Dict], location: str) -> Dict[str, Any]:
-    rents = [r["rent_value"] for r in results if isinstance(r.get("rent_value"), (int, float)) and r["rent_value"] > 0]
+    default_currency = "₹" if is_indian_location(location) else ("£" if "london" in location.lower() or "uk" in location.lower() else "$")
+    detected_currencies = [_detect_currency(r.get("rent", ""), default_currency) for r in results]
+    primary_currency = max(set(detected_currencies), key=detected_currencies.count) if detected_currencies else default_currency
+
+    rents = [
+        r["rent_value"]
+        for r, cur in zip(results, detected_currencies)
+        if cur == primary_currency and isinstance(r.get("rent_value"), (int, float)) and r["rent_value"] > 0
+    ]
     owner_count = sum(1 for r in results if r.get("listed_by") == "By Owner")
     agent_count = sum(1 for r in results if r.get("listed_by") == "By Agent")
-    currency = "₹" if is_indian_location(location) else "$"
     return {
         "total": len(results),
-        "currency": currency,
+        "currency": primary_currency,
         "avg_rent": int(statistics.mean(rents)) if rents else None,
         "median_rent": int(statistics.median(rents)) if rents else None,
         "min_rent": int(min(rents)) if rents else None,
@@ -171,29 +232,44 @@ async def run_property_agent(job_id: str, request: SearchRequest) -> None:
 
         excel_gen = ExcelGenerator(output_dir=DOWNLOADS_DIR)
         loop = asyncio.get_event_loop()
-        await loop.run_in_executor(
-            None,
-            lambda: excel_gen.generate(
-                structured_data,
-                job_id,
-                metadata={
-                    "location": request.location,
-                    "min_price": request.min_price,
-                    "max_price": request.max_price,
-                    "bhk": request.bhk,
-                    "ai_provider_used": ai_service.last_provider_used,
-                    "ai_model_used": ai_service.last_model_used,
-                },
-            ),
-        )
-        await loop.run_in_executor(None, excel_gen.generate_csv, structured_data, job_id)
+        xlsx_ok = False
+        csv_ok = False
+
+        try:
+            await loop.run_in_executor(
+                None,
+                lambda: excel_gen.generate(
+                    structured_data,
+                    job_id,
+                    metadata={
+                        "location": request.location,
+                        "min_price": request.min_price,
+                        "max_price": request.max_price,
+                        "bhk": request.bhk,
+                        "ai_provider_used": ai_service.last_provider_used,
+                        "ai_model_used": ai_service.last_model_used,
+                    },
+                ),
+            )
+            xlsx_ok = True
+        except Exception as exc:
+            _append_log(job_id, f"Excel export failed: {exc}")
+
+        try:
+            await loop.run_in_executor(None, excel_gen.generate_csv, structured_data, job_id)
+            csv_ok = True
+        except Exception as exc:
+            jobs[job_id]["csv_error"] = str(exc)
+            _append_log(job_id, f"CSV export failed: {exc}")
 
         jobs[job_id]["status"] = "completed"
         jobs[job_id]["progress_pct"] = 100
         jobs[job_id]["results"] = structured_data
         jobs[job_id]["summary"] = _compute_summary(structured_data, request.location)
-        jobs[job_id]["download_url"] = f"/download/{job_id}"
-        jobs[job_id]["csv_url"] = f"/download/{job_id}?format=csv"
+        if xlsx_ok:
+            jobs[job_id]["download_url"] = f"/download/{job_id}"
+        if csv_ok:
+            jobs[job_id]["csv_url"] = f"/download/{job_id}?format=csv"
         _append_log(job_id, "Completed! Reports ready for download.")
         _save_history()
 
@@ -208,7 +284,7 @@ async def run_property_agent(job_id: str, request: SearchRequest) -> None:
 
 @app.get("/health")
 async def health():
-    load_dotenv(ENV_PATH, override=True)
+    load_dotenv(ENV_PATH, override=False)
     configured = [
         pid for pid in PROVIDER_ORDER if _is_valid_key(os.getenv(FREE_AI_PROVIDERS[pid]["env_var"], ""))
     ]
@@ -221,7 +297,7 @@ async def health():
 
 @app.get("/config/ai")
 async def get_ai_config():
-    load_dotenv(ENV_PATH, override=True)
+    load_dotenv(ENV_PATH, override=False)
     providers = []
     for pid in PROVIDER_ORDER:
         cfg = FREE_AI_PROVIDERS[pid]
@@ -246,7 +322,11 @@ async def get_ai_config():
 
 
 @app.post("/config/ai")
-async def update_ai_config(payload: AIConfigUpdate):
+async def update_ai_config(
+    payload: AIConfigUpdate,
+    x_admin_token: Optional[str] = Header(default=None),
+):
+    _require_admin_if_configured(x_admin_token)
     if not os.path.exists(ENV_PATH):
         with open(ENV_PATH, "w", encoding="utf-8") as f:
             f.write("")
@@ -272,20 +352,36 @@ async def update_ai_config(payload: AIConfigUpdate):
 
 
 @app.post("/config/ai/test")
-async def test_ai_key(payload: AITestRequest):
-    load_dotenv(ENV_PATH, override=True)
+async def test_ai_key(
+    payload: AITestRequest,
+    x_admin_token: Optional[str] = Header(default=None),
+):
+    load_dotenv(ENV_PATH, override=False)
     prov = payload.provider.lower()
     if prov not in FREE_AI_PROVIDERS:
         raise HTTPException(status_code=400, detail=f"Unknown provider: {prov}")
-    key = payload.api_key.strip() if payload.api_key else os.getenv(FREE_AI_PROVIDERS[prov]["env_var"], "")
+    if payload.api_key:
+        key = payload.api_key.strip()
+    else:
+        _require_admin_if_configured(x_admin_token)
+        key = os.getenv(FREE_AI_PROVIDERS[prov]["env_var"], "")
     return await test_provider_connection(prov, key)
 
 
 @app.post("/search")
-async def start_search(request: SearchRequest, background_tasks: BackgroundTasks):
+async def start_search(
+    request: SearchRequest,
+    background_tasks: BackgroundTasks,
+    x_client_id: Optional[str] = Header(default=None),
+    x_admin_token: Optional[str] = Header(default=None),
+):
+    if not request.api_key and request.ai_provider != "heuristic":
+        _require_admin_if_configured(x_admin_token)
+
     job_id = str(uuid.uuid4())
     jobs[job_id] = {
         "id": job_id,
+        "owner_id": x_client_id.strip() if x_client_id else None,
         "status": "pending",
         "progress_pct": 5,
         "created_at": datetime.now(timezone.utc).isoformat(),
@@ -306,15 +402,17 @@ async def start_search(request: SearchRequest, background_tasks: BackgroundTasks
 
 
 @app.get("/status/{job_id}")
-async def get_status(job_id: str):
+async def get_status(job_id: str, x_client_id: Optional[str] = Header(default=None)):
     if job_id not in jobs:
         raise HTTPException(status_code=404, detail="Job not found")
-    return jobs[job_id]
+    _check_job_access(jobs[job_id], x_client_id)
+    return {k: v for k, v in jobs[job_id].items() if k != "owner_id"}
 
 
 @app.get("/jobs")
-async def list_jobs():
-    ordered = sorted(jobs.values(), key=lambda j: j.get("created_at", ""), reverse=True)[:15]
+async def list_jobs(x_client_id: Optional[str] = Header(default=None)):
+    ordered = sorted(jobs.values(), key=lambda j: j.get("created_at", ""), reverse=True)
+    visible = [j for j in ordered if j.get("owner_id") in (None, x_client_id)][:MAX_RETAINED_TERMINAL_JOBS]
     return [
         {
             "id": j["id"],
@@ -325,14 +423,20 @@ async def list_jobs():
             "ai_provider_used": j.get("ai_provider_used"),
             "download_url": j.get("download_url"),
         }
-        for j in ordered
+        for j in visible
     ]
 
 
 @app.get("/download/{job_id}")
-async def download_file(job_id: str, format: str = Query(default="xlsx")):
+async def download_file(
+    job_id: str,
+    format: str = Query(default="xlsx"),
+    client_id: Optional[str] = Query(default=None),
+    x_client_id: Optional[str] = Header(default=None),
+):
     if job_id not in jobs or jobs[job_id].get("status") != "completed":
         raise HTTPException(status_code=404, detail="File not ready")
+    _check_job_access(jobs[job_id], x_client_id or client_id)
 
     ext = "csv" if format.lower() == "csv" else "xlsx"
     file_path = os.path.join(DOWNLOADS_DIR, f"{job_id}.{ext}")
@@ -346,4 +450,6 @@ async def download_file(job_id: str, format: str = Query(default="xlsx")):
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run("backend.main:app", host="0.0.0.0", port=8000, reload=False)
+    host = os.getenv("HOST", "127.0.0.1")
+    port = int(os.getenv("PORT", "8000"))
+    uvicorn.run("backend.main:app", host=host, port=port, reload=False)

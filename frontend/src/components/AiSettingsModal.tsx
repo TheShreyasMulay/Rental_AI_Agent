@@ -42,6 +42,19 @@ export const AiSettingsModal: React.FC<Props> = ({
     }
   }, [config]);
 
+  React.useEffect(() => {
+    if (!isOpen) return;
+    const prev = document.activeElement as HTMLElement | null;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      prev?.focus?.();
+    };
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const handleTest = async (providerId: string, envVar: string) => {
@@ -96,23 +109,30 @@ export const AiSettingsModal: React.FC<Props> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="ai-settings-title"
+    >
       <div className="w-full max-w-3xl max-h-[90vh] overflow-hidden rounded-3xl bg-[#0b1120] border border-white/15 shadow-2xl flex flex-col">
         {/* Header */}
-        <div className="p-6 border-b border-white/10 flex items-center justify-between">
+        <div className="p-6 border-b border-white/10 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-3">
             <div className="p-2.5 rounded-xl bg-purple-500/20 border border-purple-500/30">
               <KeyRound className="w-5 h-5 text-purple-300" />
             </div>
             <div>
-              <h2 className="text-lg font-bold text-white">AI Engine & Free API Keys</h2>
+              <h2 id="ai-settings-title" className="text-lg font-bold text-white">AI Engine & Free API Keys</h2>
               <p className="text-xs text-slate-400">
                 Configure free LLM providers with automatic fallback & built-in heuristic mode.
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
+            aria-label="Close AI settings modal"
             className="p-2 rounded-xl hover:bg-white/10 text-slate-400 hover:text-white transition-colors"
           >
             <X className="w-5 h-5" />

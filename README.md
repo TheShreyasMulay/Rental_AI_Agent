@@ -14,9 +14,9 @@ An AI-powered rental property discovery agent with a FastAPI backend, React + Ta
 - **Interactive Dashboard & Exports**
   - Market insights (average/median rent, rent range, direct owner count).
   - Live pipeline progress, source breakdown, search history, sorting/filtering, and property detail modal.
-  - Multi-sheet `.xlsx` report (with clickable listing links + summary sheet) and `.csv` export.
+  - Multi-sheet `.xlsx` report (with clickable listing links + summary metrics) and `.csv` export.
 
-## Where to Get Free AI API Keys (No Credit Card Required)
+## Where to Get Free AI API Keys (Optional — No Credit Card Required)
 
 | Provider | Env Variable | Free Tier Highlights | Get Key |
 | :--- | :--- | :--- | :--- |
@@ -29,13 +29,22 @@ An AI-powered rental property discovery agent with a FastAPI backend, React + Ta
 
 ## Quick Start
 
-### 1. Backend
+### 1. Backend (macOS / Linux / Git Bash)
 ```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
+```
+
+### 1. Backend (Windows PowerShell)
+```powershell
 python -m venv .venv
-# Windows: .venv\Scripts\activate
+.\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 copy .env.example .env
-uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload
+uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
 ### 2. Frontend

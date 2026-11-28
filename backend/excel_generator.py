@@ -7,6 +7,23 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _neutralize_formula_csv(val):
+    """Neutralize spreadsheet formula triggers in CSV string cells."""
+    if isinstance(val, str) and val.startswith(_FORMULA_PREFIXES):
+        return "'" + val
+    return val
+
+
+def _force_literal_xlsx_cell(cell) -> None:
+    """Prevent openpyxl from storing untrusted text starting with '=' or triggers as formulas."""
+    if isinstance(cell.value, str) and cell.value.startswith(_FORMULA_PREFIXES):
+        cell.data_type = "s"
+        cell.number_format = "@"
+
+
 class ExcelGenerator:
     def __init__(self, output_dir: str = "downloads"):
         self.output_dir = output_dir
@@ -102,11 +119,12 @@ class ExcelGenerator:
                 ws.row_dimensions[row_idx].height = 24
                 for col_idx in range(1, len(df.columns) + 1):
                     cell = ws.cell(row=row_idx, column=col_idx)
+                    _force_literal_xlsx_cell(cell)
                     cell.border = thin_border
                     cell.alignment = Alignment(vertical="center", wrap_text=True)
                     if row_idx % 2 == 1:
                         cell.fill = zebra_fill
-                    if col_idx == url_col_idx and isinstance(cell.value, str) and cell.value.startswith("http"):
+                    if col_idx == url_col_idx and isinstance(cell.value, str) and cell.value.startswith(("http://", "https://")):
                         cell.hyperlink = cell.value
                         cell.font = Font(color="2563EB", underline="single")
 
@@ -131,6 +149,9 @@ class ExcelGenerator:
             summary_df = pd.DataFrame(summary_rows, columns=["Metric", "Value"])
             summary_df.to_excel(writer, index=False, sheet_name="Summary")
             sws = writer.sheets["Summary"]
+            for row in sws.iter_rows(min_row=2):
+                for cell in row:
+                    _force_literal_xlsx_cell(cell)
             for cell in sws[1]:
                 cell.font = header_font
                 cell.fill = header_fill
@@ -142,5 +163,8 @@ class ExcelGenerator:
     def generate_csv(self, data: List[Dict], job_id: str) -> str:
         file_path = os.path.join(self.output_dir, f"{job_id}.csv")
         df = self._prepare_dataframe(data)
+        for col in df.columns:
+            if df[col].dtype == object:
+                df[col] = df[col].map(_neutralize_formula_csv)
         df.to_csv(file_path, index=False, encoding="utf-8-sig")
         return file_path

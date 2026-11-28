@@ -28,6 +28,16 @@ import { DocsModal } from './components/DocsModal';
 
 const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:8000';
 
+const getClientId = (): string => {
+  const key = 'rental_agent_client_id';
+  let id = window.localStorage.getItem(key);
+  if (!id) {
+    id = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `client-${Date.now()}`;
+    window.localStorage.setItem(key, id);
+  }
+  return id;
+};
+
 const CITY_PRESETS = [
   { label: 'Pune', value: 'Pune, Maharashtra', min: '10000', max: '45000' },
   { label: 'Baner, Pune', value: 'Baner, Pune', min: '15000', max: '50000' },
@@ -45,11 +55,31 @@ const SOURCE_OPTIONS = [
   { id: 'facebook', label: 'Facebook (Optional)' },
 ];
 
-const isIndianCity = (loc: string) => {
+const INDIAN_LOC_HINTS = [
+  'pune', 'mumbai', 'navi mumbai', 'thane', 'bengaluru', 'bangalore', 'hyderabad',
+  'delhi', 'gurgaon', 'gurugram', 'noida', 'chennai', 'kolkata', 'ahmedabad',
+  'jaipur', 'chandigarh', 'kochi', 'indore', 'nagpur', 'surat', 'lucknow',
+  'india', 'maharashtra', 'karnataka', 'telangana', 'tamil nadu',
+];
+
+const UK_LOC_HINTS = ['london', 'manchester', 'uk', 'united kingdom', 'england'];
+const EU_LOC_HINTS = ['paris', 'berlin', 'amsterdam', 'dublin', 'france', 'germany', 'netherlands', 'ireland'];
+const USD_LOC_HINTS = [
+  'new york', 'nyc', 'manhattan', 'brooklyn', 'san francisco', 'sf', 'los angeles',
+  'chicago', 'boston', 'seattle', 'austin', 'dallas', 'houston', 'denver', 'miami',
+  'atlanta', 'toronto', 'vancouver', 'montreal', 'sydney', 'melbourne', 'singapore', 'usa', 'canada',
+];
+
+const detectCurrencySymbol = (loc: string): string => {
   const low = loc.toLowerCase();
-  const intl = ['new york', 'san francisco', 'chicago', 'boston', 'austin', 'seattle', 'los angeles', 'london', 'toronto', 'vancouver', 'berlin', 'sydney', 'singapore'];
-  return !intl.some((c) => low.includes(c));
+  if (UK_LOC_HINTS.some((c) => low.includes(c))) return '£';
+  if (EU_LOC_HINTS.some((c) => low.includes(c))) return '€';
+  if (USD_LOC_HINTS.some((c) => low.includes(c))) return '$';
+  if (INDIAN_LOC_HINTS.some((c) => low.includes(c))) return '₹';
+  return '$';
 };
+
+const isIndianCity = (loc: string) => detectCurrencySymbol(loc) === '₹';
 
 const App: React.FC = () => {
   const [location, setLocation] = useState('Pune, Maharashtra');
@@ -76,14 +106,16 @@ const App: React.FC = () => {
   const [showAiModal, setShowAiModal] = useState(false);
   const [showDocsModal, setShowDocsModal] = useState(false);
 
-  const currencySymbol = isIndianCity(location) ? '₹' : location.toLowerCase().includes('london') ? '£' : '$';
+  const clientId = useMemo(() => getClientId(), []);
+  const clientHeaders = useMemo(() => ({ 'X-Client-Id': clientId }), [clientId]);
+  const currencySymbol = detectCurrencySymbol(location);
 
   const loadInitialState = async () => {
     try {
       const [healthRes, aiRes, jobsRes] = await Promise.all([
         axios.get(`${API_BASE}/health`),
         axios.get(`${API_BASE}/config/ai`),
-        axios.get(`${API_BASE}/jobs`),
+        axios.get(`${API_BASE}/jobs`, { headers: clientHeaders }),
       ]);
       setBackendOnline(healthRes.data?.status === 'ok');
       setAiConfig(aiRes.data);
@@ -115,27 +147,39 @@ const App: React.FC = () => {
     );
   };
 
-  // Poll active job status
+  // Poll active job status safely without stale-response races
   useEffect(() => {
     if (!jobId || status?.status === 'completed' || status?.status === 'failed') {
       return;
     }
+    let cancelled = false;
     let failCount = 0;
+    const activeJobId = jobId;
+
     const interval = setInterval(async () => {
       try {
-        const res = await axios.get<JobStatus>(`${API_BASE}/status/${jobId}`);
+        const res = await axios.get<JobStatus>(`${API_BASE}/status/${activeJobId}`, {
+          headers: clientHeaders,
+        });
+        if (cancelled || res.data.id !== activeJobId) return;
         failCount = 0;
         setStatus(res.data);
         if (res.data.status === 'completed' || res.data.status === 'failed') {
           setIsSearching(false);
-          axios.get(`${API_BASE}/jobs`).then((h) => setHistory(h.data || [])).catch(() => {});
+          axios
+            .get(`${API_BASE}/jobs`, { headers: clientHeaders })
+            .then((h) => {
+              if (!cancelled) setHistory(h.data || []);
+            })
+            .catch(() => {});
         }
       } catch {
+        if (cancelled) return;
         failCount += 1;
         if (failCount >= 5) {
           setIsSearching(false);
           setStatus((prev) => ({
-            id: jobId,
+            id: activeJobId,
             status: 'failed',
             logs: prev?.logs || [],
             error: 'Lost connection to backend while polling job status.',
@@ -144,11 +188,15 @@ const App: React.FC = () => {
       }
     }, 1500);
 
-    return () => clearInterval(interval);
-  }, [jobId, status?.status]);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [jobId, status?.status, clientHeaders]);
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
+    setJobId(null);
     setIsSearching(true);
     setResultFilterText('');
     setListedByFilter('all');
@@ -156,16 +204,20 @@ const App: React.FC = () => {
     setStatus({ id: '', status: 'pending', progress_pct: 5, logs: ['Submitting job...'] });
 
     try {
-      const res = await axios.post(`${API_BASE}/search`, {
-        location: location.trim(),
-        min_price: parseInt(minPrice || '0', 10) || 0,
-        max_price: parseInt(maxPrice || '0', 10) || 0,
-        bhk,
-        property_type: propertyType,
-        furnishing,
-        sources: selectedSources,
-        max_results: 24,
-      });
+      const res = await axios.post(
+        `${API_BASE}/search`,
+        {
+          location: location.trim(),
+          min_price: parseInt(minPrice || '0', 10) || 0,
+          max_price: parseInt(maxPrice || '0', 10) || 0,
+          bhk,
+          property_type: propertyType,
+          furnishing,
+          sources: selectedSources,
+          max_results: 24,
+        },
+        { headers: clientHeaders }
+      );
       setBackendOnline(true);
       setJobId(res.data.job_id);
     } catch {
@@ -181,7 +233,7 @@ const App: React.FC = () => {
 
   const loadHistoricJob = async (id: string) => {
     try {
-      const res = await axios.get<JobStatus>(`${API_BASE}/status/${id}`);
+      const res = await axios.get<JobStatus>(`${API_BASE}/status/${id}`, { headers: clientHeaders });
       setJobId(id);
       setStatus(res.data);
       setIsSearching(false);
@@ -569,7 +621,7 @@ const App: React.FC = () => {
                   {status.download_url && (
                     <div className="flex gap-2">
                       <a
-                        href={`${API_BASE}${status.download_url}`}
+                        href={`${API_BASE}${status.download_url}?client_id=${encodeURIComponent(clientId)}`}
                         className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500 text-white text-sm font-bold hover:bg-emerald-600 transition-all shadow-lg shadow-emerald-500/20"
                       >
                         <FileSpreadsheet className="w-4 h-4" />
@@ -577,7 +629,7 @@ const App: React.FC = () => {
                       </a>
                       {status.csv_url && (
                         <a
-                          href={`${API_BASE}${status.csv_url}`}
+                          href={`${API_BASE}${status.csv_url}&client_id=${encodeURIComponent(clientId)}`}
                           className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white text-sm font-semibold border border-white/10 transition-all"
                         >
                           <Download className="w-4 h-4" />

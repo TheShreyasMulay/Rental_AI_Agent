@@ -170,18 +170,19 @@ def parse_location_parts(location: str) -> Tuple[Optional[str], str, str]:
 def is_indian_location(location: str) -> bool:
     """Detect whether the requested location is in India (INR) or international."""
     loc_lower = location.lower()
+    # Check recognized city first so e.g. 'Little India, Singapore' resolves to Singapore
+    _, _, slug = parse_location_parts(location)
+    if slug in INDIAN_CITY_SLUGS.values():
+        return True
+    if slug in CRAIGSLIST_SUBDOMAINS:
+        return False
     if any(k in loc_lower for k in ("india", "maharashtra", "karnataka", "telangana", "tamil nadu", "delhi", "gujarat", "kerala", "uttar pradesh", "haryana", "rajasthan", "west bengal")):
         return True
-    _, _, slug = parse_location_parts(location)
-    if slug in INDIAN_CITY_SLUGS.values() or any(c in loc_lower for c in INDIAN_CITY_SLUGS):
-        return True
-    if any(c in loc_lower for c in CRAIGSLIST_SUBDOMAINS):
-        return False
-    return True  # Default to India if ambiguous only if no international match
+    return False
 
 
 def parse_rent_amount(price_text: str) -> Optional[int]:
-    """Extract numeric monthly rent from strings like '₹ 25,000', '₹1.2 Lac', '$2,450/mo'."""
+    """Extract numeric monthly rent from strings like '₹ 25,000', '₹1.2 Lac', '$95', '$2,450/mo'."""
     if not price_text:
         return None
     cleaned = normalize_digits(price_text).lower()
@@ -193,14 +194,28 @@ def parse_rent_amount(price_text: str) -> Optional[int]:
     k_match = re.search(r"(\d+(?:\.\d+)?)\s*k\b", cleaned)
     if k_match:
         return int(float(k_match.group(1)) * 1000)
-    # Standard digits with commas
-    num_match = re.search(r"(\d[\d,]{2,})", cleaned)
+    # Standard digits with commas (3+ digits) or currency-prefixed small amounts ($95)
+    num_match = re.search(r"(?:[₹$£€]\s*(\d[\d,]*)|(\d[\d,]{2,}))", cleaned)
     if num_match:
+        raw_num = num_match.group(1) or num_match.group(2)
         try:
-            return int(num_match.group(1).replace(",", ""))
+            return int(raw_num.replace(",", ""))
         except ValueError:
             return None
     return None
+
+
+def _extract_rent_from_post_text(text: str) -> Optional[int]:
+    """Extract rent only from currency- or rent-labeled phrases so '850 sqft' is not mistaken for rent."""
+    cleaned = normalize_digits(text)
+    labeled = re.search(
+        r"(?:[₹$£€]\s*\d[\d,]*(?:\.\d+)?(?:\s*(?:lac|lakh|k))?|(?:rent|rs\.?|inr)\s*[:\-]?\s*(?:[₹$£€]\s*)?\d[\d,]*(?:\.\d+)?(?:\s*(?:lac|lakh|k))?)",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if not labeled:
+        return None
+    return parse_rent_amount(labeled.group(0))
 
 
 def extract_bhk_number(text: str) -> Optional[str]:
@@ -238,7 +253,7 @@ def _build_magicbricks_url(city_slug: str, bhk: str, property_type: str) -> str:
 
     url = f"https://www.magicbricks.com/{base_slug}"
     params = []
-    if bhk and bhk != "Any":
+    if bhk and bhk != "Any" and "+" not in bhk:
         bhk_num = bhk.replace("+", "")
         if bhk_num.isdigit():
             params.append(f"bedrooms={bhk_num}-BHK")
@@ -500,10 +515,15 @@ async def fetch_squareyards(
 # ── Source 3: Craigslist (US / CA / UK / Global) ──────────────────────────────
 
 def _resolve_craigslist_subdomain(location: str) -> Optional[str]:
+    parts = [p.strip().lower() for p in location.split(",") if p.strip()]
+    for part in parts:
+        if part in CRAIGSLIST_SUBDOMAINS:
+            return CRAIGSLIST_SUBDOMAINS[part]
     loc_lower = location.lower()
-    for key, sub in CRAIGSLIST_SUBDOMAINS.items():
-        if key in loc_lower:
-            return sub
+    # Match aliases on word boundaries (longest first) so 'Dallas, TX' never matches 'la'
+    for key in sorted(CRAIGSLIST_SUBDOMAINS, key=len, reverse=True):
+        if re.search(rf"\b{re.escape(key)}\b", loc_lower):
+            return CRAIGSLIST_SUBDOMAINS[key]
     return None
 
 
@@ -571,7 +591,10 @@ async def fetch_craigslist(
     if bhk and bhk != "Any":
         bhk_num = bhk.replace("+", "")
         if bhk_num.isdigit():
-            params.append(f"min_bedrooms={bhk_num}&max_bedrooms={bhk_num}")
+            if "+" in bhk:
+                params.append(f"min_bedrooms={bhk_num}")
+            else:
+                params.append(f"min_bedrooms={bhk_num}&max_bedrooms={bhk_num}")
 
     url = f"https://{sub}.craigslist.org/search/apa"
     if params:
@@ -604,7 +627,7 @@ def _login_facebook(page) -> bool:
         print("[FB] No credentials configured — attempting guest browse.")
         return False
 
-    print(f"[FB] Logging in as {email} ...")
+    print("[FB] Attempting Facebook login...")
     try:
         page.goto("https://www.facebook.com/", wait_until="domcontentloaded", timeout=20000)
         page.wait_for_timeout(2500)
@@ -655,7 +678,10 @@ def _extract_fb_cards(page, fallback_location: str) -> List[Dict]:
     cards = page.query_selector_all('a[href*="/marketplace/item/"]')
     for card in cards[:35]:
         try:
-            raw = normalize_digits(card.inner_text() or "")
+            raw_multiline = card.inner_text() or ""
+            lines = [normalize_digits(l) for l in raw_multiline.split("\n")]
+            lines = [l for l in lines if l and l.lower() not in ("just listed", "new", "sponsored")]
+            raw = " | ".join(lines)
             if not raw or len(raw) < 12 or not _is_rental_text(raw):
                 continue
 
@@ -667,16 +693,13 @@ def _extract_fb_cards(page, fallback_location: str) -> List[Dict]:
                 continue
             seen_links.add(clean_link)
 
-            lines = [l.strip() for l in raw.split("\n") if l.strip()]
-            # Filter out tiny badge strings
-            lines = [l for l in lines if l.lower() not in ("just listed", "new", "sponsored")]
             if not lines:
                 continue
 
             price = "N/A"
             title = ""
             loc = fallback_location
-            for idx, line in enumerate(lines):
+            for line in lines:
                 if price == "N/A" and re.search(r"[₹$£€]", line):
                     price = line
                 elif not title:
@@ -752,11 +775,12 @@ def _scrape_fb_groups(page, location: str, min_price: int, max_price: int, bhk: 
             page.wait_for_timeout(3000)
             posts = page.query_selector_all('div[role="article"]')
             for post in posts[:10]:
-                text = normalize_digits(post.inner_text() or "")
+                raw_post = post.inner_text() or ""
+                lines = [normalize_digits(l) for l in raw_post.split("\n") if l.strip()]
+                text = " ".join(lines)
                 if not _is_rental_text(text) or len(text) < 40:
                     continue
-                lines = [l.strip() for l in text.split("\n") if l.strip()]
-                rent_val = parse_rent_amount(text)
+                rent_val = _extract_rent_from_post_text(text)
                 if min_price and rent_val and rent_val < min_price:
                     continue
                 if max_price and rent_val and rent_val > max_price:
@@ -867,7 +891,7 @@ class PropertyScraper:
                 tasks.append(fetch_squareyards(client, location))
                 task_names.append("SquareYards")
 
-            if "craigslist" in requested or (not indian and not tasks):
+            if "craigslist" in requested:
                 if _resolve_craigslist_subdomain(location):
                     log(f"Fetching Craigslist rental listings for {location}...")
                     tasks.append(fetch_craigslist(client, location, min_price, max_price, bhk))
@@ -954,20 +978,29 @@ class PropertyScraper:
                 elif "pg" in pt_lower or "studio" in pt_lower:
                     if not any(w in title_lower or w in item_pt for w in ("pg", "studio", "1rk", "hostel", "shared")):
                         continue
+                elif "apartment" in pt_lower or "flat" in pt_lower:
+                    if any(w in title_lower or w in item_pt for w in ("house", "villa", "bungalow", "row", "pg", "hostel")):
+                        continue
 
             if furnishing and furnishing != "Any":
-                item_furn = str(item.get("furnishing", "")).lower()
+                item_furn = str(item.get("furnishing", "")).strip().lower()
                 if item_furn and item_furn != "n/a":
-                    if furnishing.lower() == "furnished" and "semi" in item_furn:
-                        continue
-                    if furnishing.lower() not in item_furn:
+                    norm_item = "furnished" if item_furn == "fully furnished" else item_furn
+                    norm_req = "furnished" if furnishing.strip().lower() == "fully furnished" else furnishing.strip().lower()
+                    if norm_item != norm_req:
                         continue
 
-            dedup_key = (
-                re.sub(r"\W+", "", item.get("title", "").lower())[:40],
-                rent_val or 0,
-                item.get("source", ""),
-            )
+            raw_link = (item.get("link") or "").split("?")[0].strip()
+            is_specific_link = bool(raw_link) and not raw_link.rstrip("/").endswith(f"property-for-rent-in-{parse_location_parts(item.get('location', ''))[2]}") and "/search/" not in raw_link
+            if is_specific_link:
+                dedup_key = ("url", raw_link)
+            else:
+                dedup_key = (
+                    "title",
+                    re.sub(r"\W+", "", item.get("title", "").lower())[:40],
+                    rent_val or 0,
+                    item.get("source", ""),
+                )
             if dedup_key in seen:
                 continue
             seen.add(dedup_key)

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import {
   Building2,
   Calendar,
@@ -19,12 +19,30 @@ interface Props {
 }
 
 export const PropertyDetailModal: React.FC<Props> = ({ property, onClose }) => {
+  useEffect(() => {
+    if (!property) return;
+    const prev = document.activeElement as HTMLElement | null;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      prev?.focus?.();
+    };
+  }, [property, onClose]);
+
   if (!property) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-      <div className="w-full max-w-2xl rounded-3xl bg-[#0b1120] border border-white/15 shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200">
-        <div className="p-6 border-b border-white/10 flex items-start justify-between gap-4">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="property-detail-title"
+    >
+      <div className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-3xl bg-[#0b1120] border border-white/15 shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+        <div className="p-6 border-b border-white/10 flex items-start justify-between gap-4 shrink-0">
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[11px] uppercase tracking-widest font-bold px-2.5 py-1 rounded-full bg-blue-500/20 text-blue-300">
@@ -47,17 +65,21 @@ export const PropertyDetailModal: React.FC<Props> = ({ property, onClose }) => {
                 </span>
               )}
             </div>
-            <h2 className="text-xl font-bold text-white pt-1">{property.name}</h2>
+            <h2 id="property-detail-title" className="text-xl font-bold text-white pt-1">
+              {property.name}
+            </h2>
           </div>
           <button
+            type="button"
             onClick={onClose}
+            aria-label="Close property details modal"
             className="p-2 rounded-xl hover:bg-white/10 text-slate-400 hover:text-white transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="p-6 space-y-6 max-h-[75vh] overflow-y-auto">
+        <div className="p-6 space-y-6 flex-1 min-h-0 overflow-y-auto">
           {/* Price + Location */}
           <div className="flex flex-wrap items-center justify-between gap-4 p-4 rounded-2xl bg-white/[0.04] border border-white/10">
             <div>
@@ -105,7 +127,7 @@ export const PropertyDetailModal: React.FC<Props> = ({ property, onClose }) => {
           {property.address && (
             <div className="space-y-1.5">
               <h3 className="text-xs uppercase tracking-widest font-semibold text-slate-400">
-                Address & Society
+                Address &amp; Society
               </h3>
               <p className="text-sm text-slate-200 bg-white/[0.03] p-3.5 rounded-xl border border-white/5">
                 {property.address}
@@ -128,7 +150,7 @@ export const PropertyDetailModal: React.FC<Props> = ({ property, onClose }) => {
           {/* Amenities */}
           <div className="space-y-2">
             <h3 className="text-xs uppercase tracking-widest font-semibold text-slate-400">
-              Amenities & Highlights
+              Amenities &amp; Highlights
             </h3>
             {property.amenities && property.amenities.length > 0 ? (
               <div className="flex flex-wrap gap-2">
@@ -147,13 +169,14 @@ export const PropertyDetailModal: React.FC<Props> = ({ property, onClose }) => {
           </div>
         </div>
 
-        <div className="p-5 border-t border-white/10 flex items-center justify-between bg-slate-950/60">
+        <div className="p-5 border-t border-white/10 flex items-center justify-between bg-slate-950/60 shrink-0">
           <span className="text-xs text-slate-400 flex items-center gap-1.5">
             <UserCheck className="w-4 h-4 text-emerald-400" />
             Verify details directly on source before booking.
           </span>
           <div className="flex gap-2">
             <button
+              type="button"
               onClick={onClose}
               className="px-4 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-sm font-medium text-slate-300"
             >

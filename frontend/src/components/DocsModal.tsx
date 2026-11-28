@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { BookOpen, CheckCircle2, X } from 'lucide-react';
 
 interface Props {
@@ -7,30 +7,52 @@ interface Props {
 }
 
 export const DocsModal: React.FC<Props> = ({ isOpen, onClose }) => {
+  useEffect(() => {
+    if (!isOpen) return;
+    const prev = document.activeElement as HTMLElement | null;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      prev?.focus?.();
+    };
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-      <div className="w-full max-w-2xl rounded-3xl bg-[#0b1120] border border-white/15 shadow-2xl overflow-hidden">
-        <div className="p-6 border-b border-white/10 flex items-center justify-between">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="docs-modal-title"
+    >
+      <div className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-3xl bg-[#0b1120] border border-white/15 shadow-2xl overflow-hidden">
+        <div className="p-6 border-b border-white/10 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-3">
             <div className="p-2.5 rounded-xl bg-blue-500/20 border border-blue-500/30">
               <BookOpen className="w-5 h-5 text-blue-300" />
             </div>
             <div>
-              <h2 className="text-lg font-bold text-white">How RentalAgent.ai Works</h2>
-              <p className="text-xs text-slate-400">Architecture, Data Sources & Free AI Setup</p>
+              <h2 id="docs-modal-title" className="text-lg font-bold text-white">
+                How RentalAgent.ai Works
+              </h2>
+              <p className="text-xs text-slate-400">Architecture, Data Sources &amp; Free AI Setup</p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
+            aria-label="Close documentation modal"
             className="p-2 rounded-xl hover:bg-white/10 text-slate-400 hover:text-white"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="p-6 space-y-5 text-sm text-slate-300 max-h-[75vh] overflow-y-auto">
+        <div className="p-6 space-y-5 text-sm text-slate-300 flex-1 min-h-0 overflow-y-auto">
           <div className="space-y-2">
             <h3 className="font-bold text-white">1. Multi-Source Real Data Fetching</h3>
             <p className="text-slate-400">
@@ -70,8 +92,9 @@ export const DocsModal: React.FC<Props> = ({ isOpen, onClose }) => {
           </div>
         </div>
 
-        <div className="p-5 border-t border-white/10 flex justify-end bg-slate-950/60">
+        <div className="p-5 border-t border-white/10 flex justify-end bg-slate-950/60 shrink-0">
           <button
+            type="button"
             onClick={onClose}
             className="px-5 py-2.5 rounded-xl premium-gradient text-sm font-bold text-white"
           >
