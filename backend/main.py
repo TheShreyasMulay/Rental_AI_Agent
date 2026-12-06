@@ -22,6 +22,12 @@ from backend.ai_processor import (
     test_provider_connection,
 )
 from backend.excel_generator import ExcelGenerator
+from backend.geocoder import (
+    enrich_listings_coordinates,
+    geocode_query,
+    resolve_location_center,
+    reverse_geocode,
+)
 from backend.scraper import PropertyScraper, is_indian_location
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -118,6 +124,9 @@ class SearchRequest(BaseModel):
     ai_provider: Optional[str] = None
     api_key: Optional[str] = None
     max_results: Optional[int] = 24
+    center_lat: Optional[float] = None
+    center_lng: Optional[float] = None
+    radius_km: Optional[float] = None
 
 
 class AIConfigUpdate(BaseModel):
@@ -185,6 +194,23 @@ async def run_property_agent(job_id: str, request: SearchRequest) -> None:
     _append_log(job_id, f"Starting property search for {request.location}...")
 
     try:
+        center_lat = request.center_lat
+        center_lng = request.center_lng
+        if center_lat is None or center_lng is None:
+            resolved = await resolve_location_center(request.location)
+            if resolved:
+                center_lat = resolved["lat"]
+                center_lng = resolved["lng"]
+
+        jobs[job_id]["map_center"] = {
+            "lat": center_lat,
+            "lng": center_lng,
+            "radius_km": request.radius_km,
+        }
+
+        target_limit = min(max(request.max_results or 24, 1), 50)
+        fetch_limit = 50 if (request.radius_km and request.radius_km > 0) else target_limit
+
         scraper = PropertyScraper()
         raw_data, source_stats = await scraper.scrape_all(
             location=request.location,
@@ -194,7 +220,7 @@ async def run_property_agent(job_id: str, request: SearchRequest) -> None:
             property_type=request.property_type or "Any",
             furnishing=request.furnishing or "Any",
             sources=request.sources,
-            max_results=min(max(request.max_results or 24, 1), 50),
+            max_results=fetch_limit,
             on_log=lambda m: _append_log(job_id, m),
         )
         jobs[job_id]["source_stats"] = source_stats
@@ -211,7 +237,7 @@ async def run_property_agent(job_id: str, request: SearchRequest) -> None:
             return
 
         jobs[job_id]["status"] = "processing_ai"
-        jobs[job_id]["progress_pct"] = 60
+        jobs[job_id]["progress_pct"] = 55
         _append_log(job_id, f"Normalizing {len(raw_data)} listings with AI...")
 
         ai_service = AIProcessor(
@@ -225,6 +251,32 @@ async def run_property_agent(job_id: str, request: SearchRequest) -> None:
             job_id,
             f"Enriched {len(structured_data)} listings using {ai_service.last_provider_used} ({ai_service.last_model_used}).",
         )
+
+        _append_log(job_id, "Resolving map coordinates & distances...")
+        structured_data = await enrich_listings_coordinates(
+            structured_data, center_lat, center_lng, request.location
+        )
+        if request.radius_km and request.radius_km > 0 and center_lat is not None and center_lng is not None:
+            in_range = [
+                item for item in structured_data
+                if item.get("distance_km") is not None and item["distance_km"] <= request.radius_km
+            ]
+            _append_log(
+                job_id,
+                f"Radius filter ({request.radius_km} km): {len(in_range)} of {len(structured_data)} listings within range.",
+            )
+            structured_data = in_range[:target_limit]
+        else:
+            structured_data = structured_data[:target_limit]
+
+        if not structured_data:
+            jobs[job_id]["status"] = "completed"
+            jobs[job_id]["progress_pct"] = 100
+            jobs[job_id]["results"] = []
+            jobs[job_id]["summary"] = _compute_summary([], request.location)
+            _append_log(job_id, "No listings fell inside the selected map radius.")
+            _save_history()
+            return
 
         jobs[job_id]["status"] = "generating_excel"
         jobs[job_id]["progress_pct"] = 85
@@ -280,6 +332,17 @@ async def run_property_agent(job_id: str, request: SearchRequest) -> None:
         jobs[job_id]["error"] = str(e)
         _append_log(job_id, f"Error: {e}")
         _save_history()
+
+
+@app.get("/geocode")
+async def geocode_location(q: str = Query(..., min_length=2), limit: int = Query(default=5, ge=1, le=10)):
+    results = await geocode_query(q, limit=limit)
+    return {"query": q, "results": results}
+
+
+@app.get("/reverse-geocode")
+async def reverse_geocode_location(lat: float = Query(..., ge=-90, le=90), lng: float = Query(..., ge=-180, le=180)):
+    return await reverse_geocode(lat, lng)
 
 
 @app.get("/health")
@@ -393,6 +456,9 @@ async def start_search(
             "property_type": request.property_type,
             "furnishing": request.furnishing,
             "sources": request.sources,
+            "center_lat": request.center_lat,
+            "center_lng": request.center_lng,
+            "radius_km": request.radius_km,
         },
         "logs": [],
         "source_stats": {},

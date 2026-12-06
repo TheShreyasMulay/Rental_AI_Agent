@@ -1,11 +1,13 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import {
-  ArrowRight,
-  ArrowUpDown,
+  AlertTriangle,
+  BarChart3,
   BookOpen,
+  Bookmark,
   Building,
   CheckCircle2,
+  Compass,
   Download,
   ExternalLink,
   FileSpreadsheet,
@@ -14,17 +16,31 @@ import {
   Home,
   KeyRound,
   Loader2,
+  Map as MapIcon,
   MapPin,
+  Menu,
+  Navigation,
   Search,
+  SlidersHorizontal,
   Sparkles,
   TrendingUp,
   UserCheck,
-  AlertTriangle,
+  X,
 } from 'lucide-react';
-import { AIConfigResponse, JobHistoryItem, JobStatus, Property } from './types';
+import {
+  AIConfigResponse,
+  GeocodeResult,
+  JobHistoryItem,
+  JobStatus,
+  Property,
+} from './types';
 import { AiSettingsModal } from './components/AiSettingsModal';
 import { PropertyDetailModal } from './components/PropertyDetailModal';
 import { DocsModal } from './components/DocsModal';
+import { PropertyMap } from './components/PropertyMap';
+import { FilterBar, UIFilterState } from './components/FilterBar';
+import { AnalyticsDashboard } from './components/AnalyticsDashboard';
+import { ShortlistView } from './components/ShortlistView';
 
 const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:8000';
 
@@ -38,14 +54,19 @@ const getClientId = (): string => {
   return id;
 };
 
+const SHORTLIST_KEY = 'rental_agent_shortlist_v1';
+
+const getPropertyKey = (p: Property): string =>
+  `${(p.link || '').split('?')[0]}|${p.name}|${p.rent}`.toLowerCase();
+
 const CITY_PRESETS = [
-  { label: 'Pune', value: 'Pune, Maharashtra', min: '10000', max: '45000' },
-  { label: 'Baner, Pune', value: 'Baner, Pune', min: '15000', max: '50000' },
-  { label: 'Bengaluru', value: 'Bengaluru, Karnataka', min: '15000', max: '60000' },
-  { label: 'Mumbai', value: 'Mumbai, Maharashtra', min: '25000', max: '90000' },
-  { label: 'Hyderabad', value: 'Hyderabad, Telangana', min: '12000', max: '45000' },
-  { label: 'New York', value: 'New York, NY', min: '1500', max: '4500' },
-  { label: 'London', value: 'London, UK', min: '1200', max: '3500' },
+  { label: 'Pune', value: 'Pune, Maharashtra', min: '10000', max: '45000', lat: 18.5204, lng: 73.8567 },
+  { label: 'Baner, Pune', value: 'Baner, Pune', min: '15000', max: '50000', lat: 18.559, lng: 73.7868 },
+  { label: 'Bengaluru', value: 'Bengaluru, Karnataka', min: '15000', max: '60000', lat: 12.9716, lng: 77.5946 },
+  { label: 'Mumbai', value: 'Mumbai, Maharashtra', min: '25000', max: '90000', lat: 19.076, lng: 72.8777 },
+  { label: 'Hyderabad', value: 'Hyderabad, Telangana', min: '12000', max: '45000', lat: 17.385, lng: 78.4867 },
+  { label: 'New York', value: 'New York, NY', min: '1500', max: '4500', lat: 40.7128, lng: -74.006 },
+  { label: 'London', value: 'London, UK', min: '1200', max: '3500', lat: 51.5072, lng: -0.1276 },
 ];
 
 const SOURCE_OPTIONS = [
@@ -81,7 +102,25 @@ const detectCurrencySymbol = (loc: string): string => {
 
 const isIndianCity = (loc: string) => detectCurrencySymbol(loc) === '₹';
 
+const DEFAULT_UI_FILTERS: UIFilterState = {
+  text: '',
+  listedBy: 'all',
+  bhk: 'Any',
+  propertyType: 'Any',
+  furnishing: 'Any',
+  maxRent: null,
+  maxDistanceKm: null,
+  amenities: [],
+  sortBy: 'default',
+};
+
+type ActiveTab = 'explore' | 'dashboard' | 'shortlist';
+
 const App: React.FC = () => {
+  const [activeTab, setActiveTab] = useState<ActiveTab>('explore');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+
   const [location, setLocation] = useState('Pune, Maharashtra');
   const [minPrice, setMinPrice] = useState('10000');
   const [maxPrice, setMaxPrice] = useState('45000');
@@ -90,25 +129,65 @@ const App: React.FC = () => {
   const [furnishing, setFurnishing] = useState('Any');
   const [selectedSources, setSelectedSources] = useState<string[]>(['magicbricks', 'squareyards']);
 
+  // Map & Radius State
+  const [mapCenter, setMapCenter] = useState<{ lat: number; lng: number }>({ lat: 18.5204, lng: 73.8567 });
+  const [radiusKm, setRadiusKm] = useState<number | null>(10);
+  const [areaDirty, setAreaDirty] = useState(false);
+  const [viewMode, setViewMode] = useState<'split' | 'map' | 'grid'>('split');
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const [selectedMapIdx, setSelectedMapIdx] = useState<number | null>(null);
+  const [suggestions, setSuggestions] = useState<GeocodeResult[]>([]);
+  const [showSuggestions, setShowSuggestions] = useState(false);
+
+  // Job & API State
   const [jobId, setJobId] = useState<string | null>(null);
   const [status, setStatus] = useState<JobStatus | null>(null);
   const [isSearching, setIsSearching] = useState(false);
-
   const [backendOnline, setBackendOnline] = useState<boolean | null>(null);
   const [aiConfig, setAiConfig] = useState<AIConfigResponse | null>(null);
   const [history, setHistory] = useState<JobHistoryItem[]>([]);
 
-  // UI Filters & Modals
-  const [resultFilterText, setResultFilterText] = useState('');
-  const [listedByFilter, setListedByFilter] = useState<'all' | 'owner' | 'agent'>('all');
-  const [sortBy, setSortBy] = useState<'default' | 'rent_asc' | 'rent_desc'>('default');
+  // Shortlist State
+  const [shortlist, setShortlist] = useState<Property[]>(() => {
+    try {
+      const saved = window.localStorage.getItem(SHORTLIST_KEY);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  // Interactive Result Filters & Modals
+  const [uiFilters, setUiFilters] = useState<UIFilterState>(DEFAULT_UI_FILTERS);
   const [selectedProperty, setSelectedProperty] = useState<Property | null>(null);
   const [showAiModal, setShowAiModal] = useState(false);
   const [showDocsModal, setShowDocsModal] = useState(false);
 
+  const cardRefs = useRef<Record<number, HTMLDivElement | null>>({});
+  const suppressSuggestRef = useRef(false);
+
   const clientId = useMemo(() => getClientId(), []);
   const clientHeaders = useMemo(() => ({ 'X-Client-Id': clientId }), [clientId]);
   const currencySymbol = detectCurrencySymbol(location);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SHORTLIST_KEY, JSON.stringify(shortlist));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [shortlist]);
+
+  const shortlistKeys = useMemo(() => new Set(shortlist.map(getPropertyKey)), [shortlist]);
+
+  const toggleShortlist = (prop: Property) => {
+    const key = getPropertyKey(prop);
+    setShortlist((prev) =>
+      prev.some((item) => getPropertyKey(item) === key)
+        ? prev.filter((item) => getPropertyKey(item) !== key)
+        : [prop, ...prev]
+    );
+  };
 
   const loadInitialState = async () => {
     try {
@@ -129,17 +208,80 @@ const App: React.FC = () => {
     loadInitialState();
   }, []);
 
-  // Switch default sources smartly when toggling between Indian and international cities
+  // Debounced location autocomplete via /geocode
+  useEffect(() => {
+    if (suppressSuggestRef.current) {
+      suppressSuggestRef.current = false;
+      return;
+    }
+    const q = location.trim();
+    if (q.length < 2) {
+      setSuggestions([]);
+      return;
+    }
+    let active = true;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await axios.get(`${API_BASE}/geocode`, { params: { q, limit: 5 } });
+        if (active) setSuggestions(res.data?.results || []);
+      } catch {
+        if (active) setSuggestions([]);
+      }
+    }, 300);
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [location]);
+
   const handleSelectPreset = (preset: (typeof CITY_PRESETS)[number]) => {
+    suppressSuggestRef.current = true;
     setLocation(preset.value);
     setMinPrice(preset.min);
     setMaxPrice(preset.max);
+    setMapCenter({ lat: preset.lat, lng: preset.lng });
+    setAreaDirty(Boolean(status?.results?.length));
+    setShowSuggestions(false);
     if (isIndianCity(preset.value)) {
       setSelectedSources(['magicbricks', 'squareyards']);
     } else {
       setSelectedSources(['craigslist']);
     }
   };
+
+  const handleSelectSuggestion = (item: GeocodeResult) => {
+    suppressSuggestRef.current = true;
+    const compact = item.display_name.split(',').slice(0, 2).join(',').trim() || item.short_name;
+    setLocation(compact);
+    setMapCenter({ lat: item.lat, lng: item.lng });
+    setAreaDirty(true);
+    setShowSuggestions(false);
+    if (isIndianCity(item.display_name)) {
+      setSelectedSources(['magicbricks', 'squareyards']);
+    } else {
+      setSelectedSources(['craigslist']);
+    }
+  };
+
+  const handleMapPickLocation = useCallback(async (lat: number, lng: number) => {
+    setMapCenter({ lat, lng });
+    setAreaDirty(true);
+    try {
+      const res = await axios.get(`${API_BASE}/reverse-geocode`, { params: { lat, lng } });
+      if (res.data?.location) {
+        suppressSuggestRef.current = true;
+        setLocation(res.data.location);
+        if (isIndianCity(res.data.location)) {
+          setSelectedSources(['magicbricks', 'squareyards']);
+        } else {
+          setSelectedSources(['craigslist']);
+        }
+      }
+    } catch {
+      // Keep coordinates even if reverse geocode fails offline
+    }
+  }, []);
 
   const toggleSource = (id: string) => {
     setSelectedSources((prev) =>
@@ -164,8 +306,12 @@ const App: React.FC = () => {
         if (cancelled || res.data.id !== activeJobId) return;
         failCount = 0;
         setStatus(res.data);
+        if (res.data.map_center?.lat && res.data.map_center?.lng) {
+          setMapCenter({ lat: res.data.map_center.lat, lng: res.data.map_center.lng });
+        }
         if (res.data.status === 'completed' || res.data.status === 'failed') {
           setIsSearching(false);
+          setAreaDirty(false);
           axios
             .get(`${API_BASE}/jobs`, { headers: clientHeaders })
             .then((h) => {
@@ -194,13 +340,15 @@ const App: React.FC = () => {
     };
   }, [jobId, status?.status, clientHeaders]);
 
-  const handleSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const executeSearch = async (overrideCenter?: { lat: number; lng: number } | null) => {
     setJobId(null);
     setIsSearching(true);
-    setResultFilterText('');
-    setListedByFilter('all');
-    setSortBy('default');
+    setAreaDirty(false);
+    setSelectedMapIdx(null);
+    setHoveredIdx(null);
+    setMobileSearchOpen(false);
+    setActiveTab('explore');
+    setUiFilters(DEFAULT_UI_FILTERS);
     setStatus({ id: '', status: 'pending', progress_pct: 5, logs: ['Submitting job...'] });
 
     try {
@@ -214,7 +362,10 @@ const App: React.FC = () => {
           property_type: propertyType,
           furnishing,
           sources: selectedSources,
-          max_results: 24,
+          max_results: 30,
+          center_lat: overrideCenter ? overrideCenter.lat : undefined,
+          center_lng: overrideCenter ? overrideCenter.lng : undefined,
+          radius_km: radiusKm || undefined,
         },
         { headers: clientHeaders }
       );
@@ -231,40 +382,136 @@ const App: React.FC = () => {
     }
   };
 
+  const handleSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setShowSuggestions(false);
+    await executeSearch(areaDirty ? mapCenter : null);
+  };
+
   const loadHistoricJob = async (id: string) => {
     try {
       const res = await axios.get<JobStatus>(`${API_BASE}/status/${id}`, { headers: clientHeaders });
       setJobId(id);
       setStatus(res.data);
       setIsSearching(false);
-      if (res.data.query?.location) setLocation(res.data.query.location);
+      setAreaDirty(false);
+      setUiFilters(DEFAULT_UI_FILTERS);
+      if (res.data.query?.location) {
+        suppressSuggestRef.current = true;
+        setLocation(res.data.query.location);
+      }
+      if (res.data.map_center?.lat && res.data.map_center?.lng) {
+        setMapCenter({ lat: res.data.map_center.lat, lng: res.data.map_center.lng });
+      }
+      if (res.data.query?.radius_km !== undefined) {
+        setRadiusKm(res.data.query.radius_km ?? null);
+      }
     } catch {
       // ignore
     }
   };
 
+  const rawResults = status?.results || [];
+
+  const rentBounds = useMemo(() => {
+    const vals = rawResults
+      .map((r) => r.rent_value)
+      .filter((v): v is number => typeof v === 'number' && v > 0);
+    const currency = status?.summary?.currency || currencySymbol;
+    if (!vals.length) return { min: 0, max: 0, currency };
+    return { min: Math.min(...vals), max: Math.max(...vals), currency };
+  }, [rawResults, status?.summary?.currency, currencySymbol]);
+
+  const availableAmenities = useMemo(() => {
+    const counts = new Map<string, number>();
+    rawResults.forEach((p) => {
+      (p.amenities || []).forEach((a) => {
+        const clean = a.trim();
+        if (clean && clean.length <= 24) {
+          counts.set(clean, (counts.get(clean) || 0) + 1);
+        }
+      });
+    });
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 8)
+      .map(([name]) => name);
+  }, [rawResults]);
+
   const filteredResults = useMemo(() => {
-    const list = [...(status?.results || [])];
-    const q = resultFilterText.trim().toLowerCase();
-    const filtered = list.filter((p) => {
-      if (listedByFilter === 'owner' && p.listed_by !== 'By Owner') return false;
-      if (listedByFilter === 'agent' && p.listed_by !== 'By Agent') return false;
-      if (!q) return true;
-      return (
-        p.name.toLowerCase().includes(q) ||
-        p.location.toLowerCase().includes(q) ||
-        (p.address || '').toLowerCase().includes(q) ||
-        (p.amenities || []).some((a) => a.toLowerCase().includes(q))
-      );
+    const q = uiFilters.text.trim().toLowerCase();
+    const filtered = rawResults.filter((p) => {
+      if (uiFilters.listedBy === 'owner' && p.listed_by !== 'By Owner') return false;
+      if (uiFilters.listedBy === 'agent' && p.listed_by !== 'By Agent') return false;
+
+      if (uiFilters.bhk !== 'Any') {
+        const bedsNum = parseInt(String(p.beds || ''), 10);
+        const target = parseInt(uiFilters.bhk.replace('+', ''), 10);
+        if (Number.isNaN(bedsNum) || Number.isNaN(target)) return false;
+        if (uiFilters.bhk.includes('+')) {
+          if (bedsNum < target) return false;
+        } else if (bedsNum !== target) {
+          return false;
+        }
+      }
+
+      if (uiFilters.propertyType !== 'Any') {
+        const pt = (p.property_type || p.name || '').toLowerCase();
+        const req = uiFilters.propertyType.toLowerCase();
+        if (req.includes('house') && !/(house|villa|bungalow)/.test(pt)) return false;
+        if (req.includes('pg') && !/(pg|studio|1rk|hostel)/.test(pt)) return false;
+        if (req === 'apartment' && /(house|villa|bungalow|pg|hostel)/.test(pt)) return false;
+      }
+
+      if (uiFilters.furnishing !== 'Any') {
+        const f = (p.furnishing || '').trim().toLowerCase();
+        const norm = f === 'fully furnished' ? 'furnished' : f;
+        if (!norm || norm === 'n/a' || norm !== uiFilters.furnishing.toLowerCase()) return false;
+      }
+
+      if (uiFilters.maxRent !== null && (typeof p.rent_value !== 'number' || p.rent_value > uiFilters.maxRent)) {
+        return false;
+      }
+
+      if (uiFilters.maxDistanceKm !== null && (typeof p.distance_km !== 'number' || p.distance_km > uiFilters.maxDistanceKm)) {
+        return false;
+      }
+
+      if (uiFilters.amenities.length > 0) {
+        const propAm = (p.amenities || []).map((a) => a.toLowerCase());
+        const blob = `${p.name} ${p.ai_summary || ''} ${propAm.join(' ')}`.toLowerCase();
+        if (!uiFilters.amenities.every((reqAm) => blob.includes(reqAm.toLowerCase()))) return false;
+      }
+
+      if (q) {
+        const match =
+          p.name.toLowerCase().includes(q) ||
+          p.location.toLowerCase().includes(q) ||
+          (p.address || '').toLowerCase().includes(q) ||
+          (p.amenities || []).some((a) => a.toLowerCase().includes(q));
+        if (!match) return false;
+      }
+
+      return true;
     });
 
-    if (sortBy === 'rent_asc') {
+    if (uiFilters.sortBy === 'rent_asc') {
       filtered.sort((a, b) => (a.rent_value || 9999999) - (b.rent_value || 9999999));
-    } else if (sortBy === 'rent_desc') {
+    } else if (uiFilters.sortBy === 'rent_desc') {
       filtered.sort((a, b) => (b.rent_value || 0) - (a.rent_value || 0));
+    } else if (uiFilters.sortBy === 'distance_asc') {
+      filtered.sort((a, b) => (a.distance_km ?? 9999) - (b.distance_km ?? 9999));
     }
     return filtered;
-  }, [status?.results, resultFilterText, listedByFilter, sortBy]);
+  }, [rawResults, uiFilters]);
+
+  const handleSelectPin = (idx: number) => {
+    setSelectedMapIdx(idx);
+    const el = cardRefs.current[idx];
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  };
 
   const configuredCount = aiConfig?.providers.filter((p) => p.configured).length || 0;
 
@@ -288,588 +535,932 @@ const App: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen p-4 md:p-8">
-      {/* Header */}
-      <header className="max-w-7xl mx-auto mb-8 flex flex-wrap justify-between items-center gap-4">
-        <div className="flex items-center gap-3">
-          <div className="p-3 rounded-2xl premium-gradient shadow-lg shadow-blue-600/20">
-            <Home className="w-6 h-6 text-white" />
+    <div className="min-h-screen flex flex-col overflow-x-hidden">
+      {/* Sticky SaaS Top Navbar */}
+      <header className="sticky top-0 z-40 border-b border-white/10 bg-[#030712]/85 backdrop-blur-xl">
+        <div className="max-w-[1440px] mx-auto px-4 md:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
+          {/* Brand */}
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="p-2 sm:p-2.5 rounded-xl premium-gradient shadow-lg shadow-blue-600/20 shrink-0">
+              <Home className="w-5 h-5 text-white" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-lg sm:text-xl font-bold tracking-tight premium-text-gradient truncate">
+                RentalAgent.ai
+              </h1>
+              <p className="hidden sm:block text-slate-400 text-[11px] truncate">
+                Map Discovery • Multi-Source Crawler • Free AI
+              </p>
+            </div>
           </div>
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight premium-text-gradient">RentalAgent.ai</h1>
-            <p className="text-slate-400 text-xs sm:text-sm">
-              Multi-Source Property Crawler &amp; Free-Tier AI Extractor
-            </p>
+
+          {/* Primary SaaS Navigation Tabs (Desktop) */}
+          <nav aria-label="Primary Workspace" className="hidden md:flex items-center gap-1 p-1 rounded-2xl bg-white/5 border border-white/10">
+            <button
+              type="button"
+              onClick={() => setActiveTab('explore')}
+              className={`px-4 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all ${
+                activeTab === 'explore' ? 'bg-blue-600 text-white shadow-md shadow-blue-600/25' : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <MapIcon className="w-3.5 h-3.5" /> Explore &amp; Map
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('dashboard')}
+              className={`px-4 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all ${
+                activeTab === 'dashboard' ? 'bg-blue-600 text-white shadow-md shadow-blue-600/25' : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <BarChart3 className="w-3.5 h-3.5" /> Dashboard
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('shortlist')}
+              className={`px-4 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all ${
+                activeTab === 'shortlist' ? 'bg-purple-600 text-white shadow-md shadow-purple-600/25' : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <Bookmark className="w-3.5 h-3.5" /> Shortlist
+              {shortlist.length > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-white/20 text-[10px] font-bold">
+                  {shortlist.length}
+                </span>
+              )}
+            </button>
+          </nav>
+
+          {/* Right SaaS Actions (Desktop) */}
+          <div className="hidden lg:flex items-center gap-2">
+            <div className="px-2.5 py-1.5 rounded-xl bg-white/5 border border-white/10 flex items-center gap-1.5 text-xs">
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  backendOnline === true
+                    ? 'bg-emerald-400 animate-pulse'
+                    : backendOnline === false
+                    ? 'bg-rose-500'
+                    : 'bg-amber-400'
+                }`}
+              />
+              <span className="text-slate-300 font-medium">
+                {backendOnline === true ? 'API Connected' : backendOnline === false ? 'API Offline' : 'Checking'}
+              </span>
+            </div>
+
+            {history.length > 0 && (
+              <div className="relative flex items-center">
+                <History className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none" />
+                <select
+                  value={jobId || ''}
+                  onChange={(e) => {
+                    if (e.target.value) {
+                      loadHistoricJob(e.target.value);
+                      setActiveTab('explore');
+                    }
+                  }}
+                  aria-label="Recent searches"
+                  className="pl-8 pr-2.5 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-slate-200 focus:outline-none max-w-[170px]"
+                >
+                  <option value="" className="bg-slate-900">
+                    History ({history.length})
+                  </option>
+                  {history.map((h) => (
+                    <option key={h.id} value={h.id} className="bg-slate-900">
+                      {h.query?.location || 'Search'} ({h.count})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowDocsModal(true)}
+              className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium flex items-center gap-1.5"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-blue-400" /> Docs
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowAiModal(true)}
+              className="px-3.5 py-1.5 rounded-xl bg-white text-slate-950 hover:bg-slate-200 transition-colors text-xs font-bold flex items-center gap-1.5 shadow-lg shadow-white/10"
+            >
+              <KeyRound className="w-3.5 h-3.5 text-purple-600" />
+              AI Keys ({configuredCount})
+            </button>
+          </div>
+
+          {/* Mobile Hamburger + AI Keys */}
+          <div className="flex lg:hidden items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowAiModal(true)}
+              className="px-2.5 py-1.5 rounded-xl bg-white text-slate-950 text-xs font-bold flex items-center gap-1"
+            >
+              <KeyRound className="w-3.5 h-3.5 text-purple-600" />
+              <span>({configuredCount})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              aria-label="Toggle navigation menu"
+              className="p-2 rounded-xl bg-white/5 border border-white/10 text-slate-200 hover:bg-white/10"
+            >
+              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+            </button>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          {/* Backend Status */}
-          <div className="px-3 py-2 rounded-xl bg-white/5 border border-white/10 flex items-center gap-2 text-xs">
-            <span
-              className={`w-2 h-2 rounded-full ${
-                backendOnline === true
-                  ? 'bg-emerald-400 animate-pulse'
-                  : backendOnline === false
-                  ? 'bg-rose-500'
-                  : 'bg-amber-400'
-              }`}
-            />
-            <span className="text-slate-300 font-medium">
-              {backendOnline === true ? 'API Connected' : backendOnline === false ? 'API Offline' : 'Checking API'}
-            </span>
-          </div>
+        {/* Mobile/Tablet Tabs Bar */}
+        <div className="md:hidden border-t border-white/5 px-4 py-2 flex items-center gap-1.5 overflow-x-auto">
+          <button
+            type="button"
+            onClick={() => setActiveTab('explore')}
+            className={`flex-1 py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap ${
+              activeTab === 'explore' ? 'bg-blue-600 text-white' : 'bg-white/5 text-slate-300'
+            }`}
+          >
+            <MapIcon className="w-3.5 h-3.5" /> Explore
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('dashboard')}
+            className={`flex-1 py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap ${
+              activeTab === 'dashboard' ? 'bg-blue-600 text-white' : 'bg-white/5 text-slate-300'
+            }`}
+          >
+            <BarChart3 className="w-3.5 h-3.5" /> Dashboard
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('shortlist')}
+            className={`flex-1 py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap ${
+              activeTab === 'shortlist' ? 'bg-purple-600 text-white' : 'bg-white/5 text-slate-300'
+            }`}
+          >
+            <Bookmark className="w-3.5 h-3.5" /> Saved ({shortlist.length})
+          </button>
+        </div>
 
-          {/* History selector */}
-          {history.length > 0 && (
-            <div className="relative flex items-center">
-              <History className="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none" />
+        {/* Mobile Dropdown Utility Menu */}
+        {mobileMenuOpen && (
+          <div className="lg:hidden border-t border-white/10 bg-[#0b1120] px-4 py-3 space-y-3">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-slate-400">Backend Status</span>
+              <span className={backendOnline ? 'text-emerald-400 font-semibold' : 'text-rose-400 font-semibold'}>
+                {backendOnline ? 'API Connected' : 'API Offline'}
+              </span>
+            </div>
+            {history.length > 0 && (
               <select
                 value={jobId || ''}
-                onChange={(e) => e.target.value && loadHistoricJob(e.target.value)}
-                className="pl-9 pr-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-slate-200 focus:outline-none max-w-[200px]"
+                onChange={(e) => {
+                  if (e.target.value) {
+                    loadHistoricJob(e.target.value);
+                    setActiveTab('explore');
+                    setMobileMenuOpen(false);
+                  }
+                }}
+                className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-white/10 text-xs text-slate-200"
               >
-                <option value="" className="bg-slate-900">
-                  Recent Searches ({history.length})
-                </option>
+                <option value="">Recent Searches ({history.length})</option>
                 {history.map((h) => (
-                  <option key={h.id} value={h.id} className="bg-slate-900">
+                  <option key={h.id} value={h.id}>
                     {h.query?.location || 'Search'} ({h.count} found)
                   </option>
                 ))}
               </select>
+            )}
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowDocsModal(true);
+                  setMobileMenuOpen(false);
+                }}
+                className="flex-1 py-2 rounded-xl bg-white/5 border border-white/10 text-xs font-medium text-slate-200 flex items-center justify-center gap-1.5"
+              >
+                <BookOpen className="w-3.5 h-3.5 text-blue-400" /> Documentation
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAiModal(true);
+                  setMobileMenuOpen(false);
+                }}
+                className="flex-1 py-2 rounded-xl bg-purple-600/25 border border-purple-500/40 text-xs font-semibold text-purple-200 flex items-center justify-center gap-1.5"
+              >
+                <KeyRound className="w-3.5 h-3.5" /> Free AI Keys
+              </button>
             </div>
-          )}
-
-          <button
-            onClick={() => setShowDocsModal(true)}
-            className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 transition-colors border border-white/10 text-xs sm:text-sm font-medium flex items-center gap-1.5"
-          >
-            <BookOpen className="w-4 h-4 text-blue-400" /> Docs
-          </button>
-
-          <button
-            onClick={() => setShowAiModal(true)}
-            className="px-4 py-2 rounded-xl bg-white text-slate-950 hover:bg-slate-200 transition-colors text-xs sm:text-sm font-bold flex items-center gap-2 shadow-lg shadow-white/10"
-          >
-            <KeyRound className="w-4 h-4 text-purple-600" />
-            Free AI Keys ({configuredCount})
-          </button>
-        </div>
+          </div>
+        )}
       </header>
 
-      <main className="max-w-7xl mx-auto">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-          {/* Left Sidebar: Search Form + Lifecycle */}
-          <div className="lg:col-span-4 space-y-6">
-            <div className="p-6 sm:p-7 rounded-3xl glass backdrop-blur-xl space-y-6">
-              <div>
-                <h2 className="text-lg font-semibold flex items-center gap-2">
-                  <Filter className="w-5 h-5 text-blue-400" />
-                  Search Criteria
-                </h2>
-                <p className="text-slate-400 text-xs mt-1">
-                  Supports Indian cities (MagicBricks, SquareYards) &amp; US/Global (Craigslist).
-                </p>
-              </div>
-
-              <form onSubmit={handleSearch} className="space-y-5">
-                {/* Location + Quick Presets */}
-                <div className="space-y-2">
-                  <label className="text-xs uppercase tracking-widest font-semibold text-slate-400">
-                    Location / Locality
-                  </label>
-                  <div className="relative group">
-                    <MapPin className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500 group-hover:text-blue-400 transition-colors" />
-                    <input
-                      type="text"
-                      value={location}
-                      onChange={(e) => setLocation(e.target.value)}
-                      placeholder="e.g. Baner, Pune or New York, NY"
-                      className="w-full bg-slate-900/60 border border-white/10 rounded-2xl py-3.5 pl-10 pr-4 text-sm focus:outline-none focus:border-blue-500/50 focus:ring-4 focus:ring-blue-500/10 transition-all placeholder:text-slate-600"
-                      required
-                    />
-                  </div>
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {CITY_PRESETS.map((p) => (
-                      <button
-                        key={p.label}
-                        type="button"
-                        onClick={() => handleSelectPreset(p)}
-                        className={`text-[11px] px-2.5 py-1 rounded-lg border transition-colors ${
-                          location === p.value
-                            ? 'bg-blue-500/20 border-blue-500/40 text-blue-300'
-                            : 'bg-white/5 border-white/5 text-slate-400 hover:text-white hover:bg-white/10'
-                        }`}
-                      >
-                        {p.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Budget */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1.5">
-                    <label className="text-xs uppercase tracking-widest font-semibold text-slate-400">
-                      Min Rent ({currencySymbol})
-                    </label>
-                    <div className="relative">
-                      <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500 font-bold text-sm">
-                        {currencySymbol}
-                      </span>
-                      <input
-                        type="number"
-                        value={minPrice}
-                        onChange={(e) => setMinPrice(e.target.value)}
-                        className="w-full bg-slate-900/60 border border-white/10 rounded-2xl py-3 pl-9 pr-3 text-sm focus:outline-none focus:border-emerald-500/50"
-                      />
-                    </div>
-                  </div>
-                  <div className="space-y-1.5">
-                    <label className="text-xs uppercase tracking-widest font-semibold text-slate-400">
-                      Max Rent ({currencySymbol})
-                    </label>
-                    <div className="relative">
-                      <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500 font-bold text-sm">
-                        {currencySymbol}
-                      </span>
-                      <input
-                        type="number"
-                        value={maxPrice}
-                        onChange={(e) => setMaxPrice(e.target.value)}
-                        className="w-full bg-slate-900/60 border border-white/10 rounded-2xl py-3 pl-9 pr-3 text-sm focus:outline-none focus:border-emerald-500/50"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* BHK */}
-                <div className="space-y-2">
-                  <label className="text-xs uppercase tracking-widest font-semibold text-slate-400">
-                    Bedrooms (BHK)
-                  </label>
-                  <div className="flex gap-1.5">
-                    {['Any', '1', '2', '3', '4+'].map((opt) => (
-                      <button
-                        key={opt}
-                        type="button"
-                        onClick={() => setBhk(opt)}
-                        className={`flex-1 py-2.5 rounded-xl border text-xs font-semibold transition-all ${
-                          bhk === opt
-                            ? 'bg-blue-600 border-blue-500 text-white shadow-lg shadow-blue-500/20'
-                            : 'bg-slate-900/50 border-white/5 text-slate-400 hover:border-white/10 hover:bg-slate-800'
-                        }`}
-                      >
-                        {opt === 'Any' ? 'Any' : `${opt} BHK`}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Property Type & Furnishing */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1.5">
-                    <label className="text-xs uppercase tracking-widest font-semibold text-slate-400">
-                      Property Type
-                    </label>
-                    <select
-                      value={propertyType}
-                      onChange={(e) => setPropertyType(e.target.value)}
-                      className="w-full bg-slate-900/60 border border-white/10 rounded-xl px-3 py-2.5 text-xs text-slate-200 focus:outline-none"
-                    >
-                      <option value="Any" className="bg-slate-900">Any Type</option>
-                      <option value="Apartment" className="bg-slate-900">Apartment / Flat</option>
-                      <option value="Independent House" className="bg-slate-900">House / Villa</option>
-                      <option value="PG / Studio" className="bg-slate-900">PG / Studio</option>
-                    </select>
-                  </div>
-                  <div className="space-y-1.5">
-                    <label className="text-xs uppercase tracking-widest font-semibold text-slate-400">
-                      Furnishing
-                    </label>
-                    <select
-                      value={furnishing}
-                      onChange={(e) => setFurnishing(e.target.value)}
-                      className="w-full bg-slate-900/60 border border-white/10 rounded-xl px-3 py-2.5 text-xs text-slate-200 focus:outline-none"
-                    >
-                      <option value="Any" className="bg-slate-900">Any</option>
-                      <option value="Furnished" className="bg-slate-900">Furnished</option>
-                      <option value="Semi-Furnished" className="bg-slate-900">Semi-Furnished</option>
-                      <option value="Unfurnished" className="bg-slate-900">Unfurnished</option>
-                    </select>
-                  </div>
-                </div>
-
-                {/* Sources */}
-                <div className="space-y-2">
-                  <label className="text-xs uppercase tracking-widest font-semibold text-slate-400">
-                    Data Sources
-                  </label>
-                  <div className="grid grid-cols-2 gap-2">
-                    {SOURCE_OPTIONS.map((src) => {
-                      const active = selectedSources.includes(src.id);
-                      return (
-                        <button
-                          key={src.id}
-                          type="button"
-                          onClick={() => toggleSource(src.id)}
-                          className={`px-3 py-2 rounded-xl border text-left text-xs font-medium transition-all flex items-center justify-between ${
-                            active
-                              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                              : 'bg-slate-900/40 border-white/5 text-slate-400 hover:bg-white/5'
-                          }`}
-                        >
-                          <span className="truncate">{src.label}</span>
-                          {active && <CheckCircle2 className="w-3.5 h-3.5 shrink-0 ml-1" />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <button
-                  disabled={isSearching}
-                  className="w-full premium-gradient p-4 rounded-2xl font-bold flex justify-center items-center gap-3 hover:opacity-90 active:scale-[0.98] transition-all disabled:opacity-50"
-                >
-                  {isSearching ? <Loader2 className="w-5 h-5 animate-spin" /> : <Search className="w-5 h-5" />}
-                  {isSearching ? 'Agent is Working...' : 'Launch Rental Agent'}
-                </button>
-              </form>
+      <main className="max-w-[1440px] w-full mx-auto px-4 md:px-6 lg:px-8 py-5 flex-1">
+        {activeTab === 'dashboard' ? (
+          <AnalyticsDashboard
+            status={status}
+            results={rawResults}
+            history={history}
+            shortlistCount={shortlist.length}
+            apiBase={API_BASE}
+            clientId={clientId}
+            onLoadJob={loadHistoricJob}
+            onOpenMap={() => setActiveTab('explore')}
+            onOpenDetail={setSelectedProperty}
+          />
+        ) : activeTab === 'shortlist' ? (
+          <ShortlistView
+            items={shortlist}
+            onRemove={toggleShortlist}
+            onClearAll={() => setShortlist([])}
+            onOpenDetail={setSelectedProperty}
+            onExploreMap={() => setActiveTab('explore')}
+          />
+        ) : (
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+            {/* Mobile Search Criteria Drawer Toggle */}
+            <div className="xl:hidden flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setMobileSearchOpen((v) => !v)}
+                className="w-full px-4 py-3 rounded-2xl glass border border-white/15 flex items-center justify-between text-sm font-semibold text-white"
+              >
+                <span className="flex items-center gap-2 truncate">
+                  <SlidersHorizontal className="w-4 h-4 text-blue-400 shrink-0" />
+                  <span className="truncate">
+                    {location} • {bhk === 'Any' ? 'All BHK' : `${bhk} BHK`} • {radiusKm ? `${radiusKm} km` : 'All'}
+                  </span>
+                </span>
+                <span className="text-xs text-blue-400 shrink-0 ml-2">
+                  {mobileSearchOpen ? 'Hide' : 'Edit Search'}
+                </span>
+              </button>
             </div>
 
-            {/* Agent Pipeline & Logs */}
-            {status && (
-              <div className="p-6 rounded-3xl glass backdrop-blur-xl border-l-4 border-l-blue-500 space-y-4">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
-                    Agent Pipeline
-                  </h3>
-                  <span className="text-xs font-mono text-blue-400">{status.progress_pct || 0}%</span>
-                </div>
-
-                <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
-                  <div
-                    className="h-full premium-gradient transition-all duration-500"
-                    style={{ width: `${status.progress_pct || 0}%` }}
-                  />
-                </div>
-
-                {status.source_stats && Object.keys(status.source_stats).length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {Object.entries(status.source_stats).map(([src, cnt]) => (
-                      <span
-                        key={src}
-                        className="text-[11px] px-2.5 py-1 rounded-lg bg-white/5 border border-white/10 text-slate-300"
-                      >
-                        {src}: <strong>{cnt}</strong>
-                      </span>
-                    ))}
-                  </div>
-                )}
-
-                {status.logs && status.logs.length > 0 && (
-                  <div className="bg-slate-950/70 rounded-xl p-3 max-h-32 overflow-y-auto space-y-1 font-mono text-[11px] text-slate-400 border border-white/5">
-                    {status.logs.map((line, i) => (
-                      <div key={i}>{line}</div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Right Panel: Results & Analytics */}
-          <div className="lg:col-span-8 flex flex-col gap-6">
-            {status?.status === 'failed' ? (
-              <div className="flex-1 flex flex-col items-center justify-center p-14 glass rounded-3xl border border-rose-500/30 text-center space-y-4">
-                <div className="w-14 h-14 rounded-2xl bg-rose-500/15 flex items-center justify-center">
-                  <AlertTriangle className="w-7 h-7 text-rose-400" />
-                </div>
-                <h3 className="text-xl font-bold text-white">Search Encountered an Issue</h3>
-                <p className="text-sm text-rose-300 max-w-md">{status.error}</p>
-              </div>
-            ) : isSearching ? (
-              <div className="flex-1 flex flex-col items-center justify-center p-20 glass rounded-3xl text-center space-y-6">
-                <div className="relative">
-                  <div className="w-20 h-20 rounded-full border-4 border-blue-500/20 border-t-blue-500 animate-spin" />
-                  <Home className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-8 h-8 text-blue-500/60" />
-                </div>
-                <div className="space-y-1">
-                  <h3 className="text-2xl font-bold tracking-tight">{getStatusText()}</h3>
-                  <p className="text-slate-400 text-sm">
-                    Crawling live listings for <strong>{location}</strong>...
+            {/* Left Sidebar: Search Form + Pipeline */}
+            <div className={`${mobileSearchOpen ? 'block' : 'hidden'} xl:block xl:col-span-3 space-y-5`}>
+              <div className="p-5 sm:p-6 rounded-3xl glass backdrop-blur-xl space-y-5">
+                <div>
+                  <h2 className="text-lg font-semibold flex items-center gap-2">
+                    <Filter className="w-5 h-5 text-blue-400" />
+                    Search Criteria
+                  </h2>
+                  <p className="text-slate-400 text-xs mt-1">
+                    Search by name or click on the map to target any neighborhood.
                   </p>
                 </div>
-              </div>
-            ) : status?.results ? (
-              <div className="space-y-6 animate-in fade-in duration-500">
-                {/* Header + Export */}
-                <div className="flex flex-wrap justify-between items-end gap-4">
-                  <div className="space-y-1">
-                    <h3 className="text-2xl font-bold">{filteredResults.length} Properties Found</h3>
-                    <p className="text-slate-400 text-sm flex flex-wrap items-center gap-2">
-                      <span>Location: {status.query?.location || location}</span>
-                      <span>•</span>
-                      <span className="inline-flex items-center gap-1 text-purple-300">
-                        <Sparkles className="w-3.5 h-3.5" />
-                        AI: {status.ai_provider_used || 'heuristic'} ({status.ai_model_used || 'built-in'})
-                      </span>
-                    </p>
+
+                <form onSubmit={handleSearch} className="space-y-4">
+                  {/* Location + Autocomplete */}
+                  <div className="space-y-2 relative">
+                    <label className="text-xs uppercase tracking-widest font-semibold text-slate-400">
+                      Location / Landmark
+                    </label>
+                    <div className="relative group">
+                      <MapPin className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500 group-hover:text-blue-400 transition-colors" />
+                      <input
+                        type="text"
+                        value={location}
+                        onFocus={() => setShowSuggestions(true)}
+                        onBlur={() => setTimeout(() => setShowSuggestions(false), 180)}
+                        onChange={(e) => setLocation(e.target.value)}
+                        placeholder="e.g. Baner, Pune or New York, NY"
+                        className="w-full bg-slate-900/60 border border-white/10 rounded-2xl py-3 pl-10 pr-4 text-sm focus:outline-none focus:border-blue-500/50 focus:ring-4 focus:ring-blue-500/10 transition-all placeholder:text-slate-600"
+                        required
+                      />
+                    </div>
+
+                    {showSuggestions && suggestions.length > 0 && (
+                      <div className="absolute z-40 left-0 right-0 mt-1 rounded-2xl bg-[#0f172a] border border-white/15 shadow-2xl overflow-hidden">
+                        {suggestions.map((sug, i) => (
+                          <button
+                            key={i}
+                            type="button"
+                            onMouseDown={() => handleSelectSuggestion(sug)}
+                            className="w-full text-left px-3.5 py-2.5 text-xs hover:bg-blue-600/20 text-slate-200 border-b border-white/5 last:border-none flex items-center gap-2"
+                          >
+                            <Compass className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                            <span className="truncate">{sug.display_name}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {CITY_PRESETS.map((p) => (
+                        <button
+                          key={p.label}
+                          type="button"
+                          onClick={() => handleSelectPreset(p)}
+                          className={`text-[11px] px-2.5 py-1 rounded-lg border transition-colors ${
+                            location === p.value
+                              ? 'bg-blue-500/20 border-blue-500/40 text-blue-300'
+                              : 'bg-white/5 border-white/5 text-slate-400 hover:text-white hover:bg-white/10'
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
 
-                  {status.download_url && (
-                    <div className="flex gap-2">
-                      <a
-                        href={`${API_BASE}${status.download_url}?client_id=${encodeURIComponent(clientId)}`}
-                        className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500 text-white text-sm font-bold hover:bg-emerald-600 transition-all shadow-lg shadow-emerald-500/20"
-                      >
-                        <FileSpreadsheet className="w-4 h-4" />
-                        Excel (.xlsx)
-                      </a>
-                      {status.csv_url && (
-                        <a
-                          href={`${API_BASE}${status.csv_url}&client_id=${encodeURIComponent(clientId)}`}
-                          className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white text-sm font-semibold border border-white/10 transition-all"
+                  {/* Search Radius */}
+                  <div className="space-y-1.5">
+                    <label className="text-xs uppercase tracking-widest font-semibold text-slate-400 flex items-center justify-between">
+                      <span>Search Radius</span>
+                      <span className="text-blue-300 font-mono normal-case">
+                        {radiusKm ? `${radiusKm} km` : 'City-wide'}
+                      </span>
+                    </label>
+                    <div className="flex gap-1.5">
+                      {[
+                        { label: '3 km', val: 3 },
+                        { label: '5 km', val: 5 },
+                        { label: '10 km', val: 10 },
+                        { label: '25 km', val: 25 },
+                        { label: 'All', val: null },
+                      ].map((opt) => (
+                        <button
+                          key={opt.label}
+                          type="button"
+                          onClick={() => setRadiusKm(opt.val)}
+                          className={`flex-1 py-2 rounded-xl border text-[11px] font-semibold transition-all ${
+                            radiusKm === opt.val
+                              ? 'bg-blue-600 border-blue-500 text-white'
+                              : 'bg-slate-900/50 border-white/5 text-slate-400 hover:bg-slate-800'
+                          }`}
                         >
-                          <Download className="w-4 h-4" />
-                          CSV
-                        </a>
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Budget */}
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
+                      <label className="text-xs uppercase tracking-widest font-semibold text-slate-400">
+                        Min Rent ({currencySymbol})
+                      </label>
+                      <div className="relative">
+                        <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500 font-bold text-sm">
+                          {currencySymbol}
+                        </span>
+                        <input
+                          type="number"
+                          value={minPrice}
+                          onChange={(e) => setMinPrice(e.target.value)}
+                          className="w-full bg-slate-900/60 border border-white/10 rounded-2xl py-2.5 pl-9 pr-3 text-sm focus:outline-none focus:border-emerald-500/50"
+                        />
+                      </div>
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="text-xs uppercase tracking-widest font-semibold text-slate-400">
+                        Max Rent ({currencySymbol})
+                      </label>
+                      <div className="relative">
+                        <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500 font-bold text-sm">
+                          {currencySymbol}
+                        </span>
+                        <input
+                          type="number"
+                          value={maxPrice}
+                          onChange={(e) => setMaxPrice(e.target.value)}
+                          className="w-full bg-slate-900/60 border border-white/10 rounded-2xl py-2.5 pl-9 pr-3 text-sm focus:outline-none focus:border-emerald-500/50"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* BHK */}
+                  <div className="space-y-1.5">
+                    <label className="text-xs uppercase tracking-widest font-semibold text-slate-400">
+                      Bedrooms (BHK)
+                    </label>
+                    <div className="flex gap-1.5">
+                      {['Any', '1', '2', '3', '4+'].map((opt) => (
+                        <button
+                          key={opt}
+                          type="button"
+                          onClick={() => setBhk(opt)}
+                          className={`flex-1 py-2 rounded-xl border text-xs font-semibold transition-all ${
+                            bhk === opt
+                              ? 'bg-blue-600 border-blue-500 text-white shadow-lg shadow-blue-500/20'
+                              : 'bg-slate-900/50 border-white/5 text-slate-400 hover:border-white/10 hover:bg-slate-800'
+                          }`}
+                        >
+                          {opt === 'Any' ? 'Any' : `${opt} BHK`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Property Type & Furnishing */}
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
+                      <label className="text-xs uppercase tracking-widest font-semibold text-slate-400">
+                        Type
+                      </label>
+                      <select
+                        value={propertyType}
+                        onChange={(e) => setPropertyType(e.target.value)}
+                        className="w-full bg-slate-900/60 border border-white/10 rounded-xl px-3 py-2 text-xs text-slate-200 focus:outline-none"
+                      >
+                        <option value="Any" className="bg-slate-900">Any Type</option>
+                        <option value="Apartment" className="bg-slate-900">Apartment / Flat</option>
+                        <option value="Independent House" className="bg-slate-900">House / Villa</option>
+                        <option value="PG / Studio" className="bg-slate-900">PG / Studio</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="text-xs uppercase tracking-widest font-semibold text-slate-400">
+                        Furnishing
+                      </label>
+                      <select
+                        value={furnishing}
+                        onChange={(e) => setFurnishing(e.target.value)}
+                        className="w-full bg-slate-900/60 border border-white/10 rounded-xl px-3 py-2 text-xs text-slate-200 focus:outline-none"
+                      >
+                        <option value="Any" className="bg-slate-900">Any</option>
+                        <option value="Furnished" className="bg-slate-900">Furnished</option>
+                        <option value="Semi-Furnished" className="bg-slate-900">Semi-Furnished</option>
+                        <option value="Unfurnished" className="bg-slate-900">Unfurnished</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Sources */}
+                  <div className="space-y-1.5">
+                    <label className="text-xs uppercase tracking-widest font-semibold text-slate-400">
+                      Data Sources
+                    </label>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {SOURCE_OPTIONS.map((src) => {
+                        const active = selectedSources.includes(src.id);
+                        return (
+                          <button
+                            key={src.id}
+                            type="button"
+                            onClick={() => toggleSource(src.id)}
+                            className={`px-2.5 py-2 rounded-xl border text-left text-[11px] font-medium transition-all flex items-center justify-between ${
+                              active
+                                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                                : 'bg-slate-900/40 border-white/5 text-slate-400 hover:bg-white/5'
+                            }`}
+                          >
+                            <span className="truncate">{src.label}</span>
+                            {active && <CheckCircle2 className="w-3.5 h-3.5 shrink-0 ml-1" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <button
+                    disabled={isSearching}
+                    className="w-full premium-gradient p-3.5 rounded-2xl font-bold text-sm flex justify-center items-center gap-2.5 hover:opacity-90 active:scale-[0.98] transition-all disabled:opacity-50"
+                  >
+                    {isSearching ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
+                    {isSearching ? 'Agent is Working...' : 'Search Rentals on Map'}
+                  </button>
+                </form>
+              </div>
+
+              {/* Agent Pipeline & Logs */}
+              {status && (
+                <div className="p-5 rounded-3xl glass backdrop-blur-xl border-l-4 border-l-blue-500 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
+                      Agent Pipeline
+                    </h3>
+                    <span className="text-xs font-mono text-blue-400">{status.progress_pct || 0}%</span>
+                  </div>
+
+                  <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                    <div
+                      className="h-full premium-gradient transition-all duration-500"
+                      style={{ width: `${status.progress_pct || 0}%` }}
+                    />
+                  </div>
+
+                  {status.source_stats && Object.keys(status.source_stats).length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {Object.entries(status.source_stats).map(([src, cnt]) => (
+                        <span
+                          key={src}
+                          className="text-[11px] px-2.5 py-1 rounded-lg bg-white/5 border border-white/10 text-slate-300"
+                        >
+                          {src}: <strong>{cnt}</strong>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {status.logs && status.logs.length > 0 && (
+                    <div className="bg-slate-950/70 rounded-xl p-2.5 max-h-28 overflow-y-auto space-y-1 font-mono text-[10px] text-slate-400 border border-white/5">
+                      {status.logs.map((line, i) => (
+                        <div key={i}>{line}</div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Right Panel: Interactive Map + Results */}
+            <div className="xl:col-span-9 flex flex-col gap-5">
+              {status?.status === 'failed' ? (
+                <div className="flex flex-col items-center justify-center p-10 sm:p-14 glass rounded-3xl border border-rose-500/30 text-center space-y-4">
+                  <div className="w-14 h-14 rounded-2xl bg-rose-500/15 flex items-center justify-center">
+                    <AlertTriangle className="w-7 h-7 text-rose-400" />
+                  </div>
+                  <h3 className="text-xl font-bold text-white">Search Encountered an Issue</h3>
+                  <p className="text-sm text-rose-300 max-w-md">{status.error}</p>
+                </div>
+              ) : isSearching ? (
+                <div className="flex flex-col items-center justify-center p-12 sm:p-20 glass rounded-3xl text-center space-y-6 min-h-[380px]">
+                  <div className="relative">
+                    <div className="w-20 h-20 rounded-full border-4 border-blue-500/20 border-t-blue-500 animate-spin" />
+                    <Home className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-8 h-8 text-blue-500/60" />
+                  </div>
+                  <div className="space-y-1">
+                    <h3 className="text-xl sm:text-2xl font-bold tracking-tight">{getStatusText()}</h3>
+                    <p className="text-slate-400 text-sm">
+                      Crawling live listings &amp; resolving map coordinates for <strong>{location}</strong>...
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-5">
+                  {/* Results Header + Export + Market Summary */}
+                  {status?.results && (
+                    <>
+                      <div className="flex flex-wrap justify-between items-end gap-4">
+                        <div className="space-y-1">
+                          <h3 className="text-xl sm:text-2xl font-bold">{filteredResults.length} Properties Found</h3>
+                          <p className="text-slate-400 text-xs sm:text-sm flex flex-wrap items-center gap-2">
+                            <span>Location: {status.query?.location || location}</span>
+                            {radiusKm && (
+                              <>
+                                <span>•</span>
+                                <span className="text-blue-300">Within {radiusKm} km</span>
+                              </>
+                            )}
+                            <span>•</span>
+                            <span className="inline-flex items-center gap-1 text-purple-300">
+                              <Sparkles className="w-3.5 h-3.5" />
+                              AI: {status.ai_provider_used || 'heuristic'} ({status.ai_model_used || 'built-in'})
+                            </span>
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab('dashboard')}
+                            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/30 text-blue-200 text-xs sm:text-sm font-semibold transition-all"
+                          >
+                            <BarChart3 className="w-4 h-4" /> Insights
+                          </button>
+                          {status.download_url && (
+                            <a
+                              href={`${API_BASE}${status.download_url}?client_id=${encodeURIComponent(clientId)}`}
+                              className="flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500 text-white text-xs sm:text-sm font-bold hover:bg-emerald-600 transition-all shadow-lg shadow-emerald-500/20"
+                            >
+                              <FileSpreadsheet className="w-4 h-4" />
+                              Excel
+                            </a>
+                          )}
+                          {status.csv_url && (
+                            <a
+                              href={`${API_BASE}${status.csv_url}&client_id=${encodeURIComponent(clientId)}`}
+                              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs sm:text-sm font-semibold border border-white/10 transition-all"
+                            >
+                              <Download className="w-4 h-4" />
+                              CSV
+                            </a>
+                          )}
+                        </div>
+                      </div>
+
+                      {status.summary && status.summary.total > 0 && (
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                          <div className="p-3.5 rounded-2xl glass-card">
+                            <p className="text-[11px] uppercase tracking-wider text-slate-400 flex items-center gap-1">
+                              <TrendingUp className="w-3.5 h-3.5 text-blue-400" /> Avg Rent
+                            </p>
+                            <p className="text-base sm:text-lg font-bold text-white mt-1">
+                              {status.summary.avg_rent
+                                ? `${status.summary.currency}${status.summary.avg_rent.toLocaleString()}`
+                                : 'N/A'}
+                            </p>
+                          </div>
+                          <div className="p-3.5 rounded-2xl glass-card">
+                            <p className="text-[11px] uppercase tracking-wider text-slate-400">Median Rent</p>
+                            <p className="text-base sm:text-lg font-bold text-white mt-1">
+                              {status.summary.median_rent
+                                ? `${status.summary.currency}${status.summary.median_rent.toLocaleString()}`
+                                : 'N/A'}
+                            </p>
+                          </div>
+                          <div className="p-3.5 rounded-2xl glass-card">
+                            <p className="text-[11px] uppercase tracking-wider text-slate-400">Rent Range</p>
+                            <p className="text-xs sm:text-sm font-bold text-emerald-300 mt-1.5">
+                              {status.summary.min_rent && status.summary.max_rent
+                                ? `${status.summary.currency}${status.summary.min_rent.toLocaleString()} – ${status.summary.currency}${status.summary.max_rent.toLocaleString()}`
+                                : 'N/A'}
+                            </p>
+                          </div>
+                          <div className="p-3.5 rounded-2xl glass-card">
+                            <p className="text-[11px] uppercase tracking-wider text-slate-400 flex items-center gap-1">
+                              <UserCheck className="w-3.5 h-3.5 text-emerald-400" /> Direct Owner
+                            </p>
+                            <p className="text-base sm:text-lg font-bold text-white mt-1">
+                              {status.summary.owner_count} / {status.summary.total}
+                            </p>
+                          </div>
+                        </div>
+                      )}
+
+                      {rawResults.length > 0 && (
+                        <FilterBar
+                          filters={uiFilters}
+                          onChange={(next) => {
+                            setUiFilters(next);
+                            setSelectedMapIdx(null);
+                            setHoveredIdx(null);
+                          }}
+                          onReset={() => {
+                            setUiFilters(DEFAULT_UI_FILTERS);
+                            setSelectedMapIdx(null);
+                            setHoveredIdx(null);
+                          }}
+                          availableAmenities={availableAmenities}
+                          rentBounds={rentBounds}
+                          viewMode={viewMode}
+                          onViewModeChange={setViewMode}
+                          totalCount={rawResults.length}
+                          filteredCount={filteredResults.length}
+                        />
+                      )}
+                    </>
+                  )}
+
+                  {/* Interactive Map + Property Cards Split / Map / Grid */}
+                  {!status?.results ? (
+                    <div className="space-y-4">
+                      <div className="h-[340px] sm:h-[440px]">
+                        <PropertyMap
+                          center={mapCenter}
+                          radiusKm={radiusKm}
+                          properties={[]}
+                          hoveredIndex={null}
+                          selectedIndex={null}
+                          onSelectProperty={() => {}}
+                          onOpenDetail={setSelectedProperty}
+                          onMapPickLocation={handleMapPickLocation}
+                          onRadiusChange={(km) => {
+                            setRadiusKm(km);
+                            setAreaDirty(true);
+                          }}
+                          onSearchThisArea={() => executeSearch(mapCenter)}
+                          areaDirty={true}
+                          isSearching={isSearching}
+                        />
+                      </div>
+                      <div className="p-4 rounded-2xl glass border border-white/10 flex flex-wrap items-center justify-between gap-3">
+                        <div className="text-xs text-slate-300">
+                          Click or drag the blue pin on the map to target any neighborhood, adjust the radius, and hit{' '}
+                          <strong className="text-white">Search This Area</strong>.
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setShowAiModal(true)}
+                          className="px-3.5 py-2 rounded-xl bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/30 text-purple-200 text-xs font-semibold flex items-center gap-2 transition-colors"
+                        >
+                          <KeyRound className="w-3.5 h-3.5" />
+                          Manage Free AI Keys
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div
+                      className={`grid gap-5 ${
+                        viewMode === 'split'
+                          ? 'grid-cols-1 lg:grid-cols-12 items-start'
+                          : 'grid-cols-1'
+                      }`}
+                    >
+                      {viewMode !== 'grid' && (
+                        <div
+                          className={
+                            viewMode === 'split'
+                              ? 'lg:col-span-6 lg:sticky lg:top-20 h-[340px] sm:h-[440px] lg:h-[620px]'
+                              : 'h-[420px] sm:h-[560px]'
+                          }
+                        >
+                          <PropertyMap
+                            center={mapCenter}
+                            radiusKm={radiusKm}
+                            properties={filteredResults}
+                            hoveredIndex={hoveredIdx}
+                            selectedIndex={selectedMapIdx}
+                            onSelectProperty={handleSelectPin}
+                            onOpenDetail={setSelectedProperty}
+                            onMapPickLocation={handleMapPickLocation}
+                            onRadiusChange={(km) => {
+                              setRadiusKm(km);
+                              setAreaDirty(true);
+                              setUiFilters((prev) => ({ ...prev, maxDistanceKm: km }));
+                              setSelectedMapIdx(null);
+                              setHoveredIdx(null);
+                            }}
+                            onSearchThisArea={() => executeSearch(mapCenter)}
+                            areaDirty={areaDirty}
+                            isSearching={isSearching}
+                          />
+                        </div>
+                      )}
+
+                      {viewMode !== 'map' && (
+                        <div className={viewMode === 'split' ? 'lg:col-span-6' : ''}>
+                          {filteredResults.length === 0 ? (
+                            <div className="p-10 sm:p-14 glass rounded-3xl text-center space-y-3 border border-white/10">
+                              <h4 className="text-lg font-semibold text-white">No matching rentals found</h4>
+                              <p className="text-sm text-slate-400">
+                                Try widening the search radius on the map, clearing UI filters, or expanding your budget.
+                              </p>
+                            </div>
+                          ) : (
+                            <div
+                              className={`grid gap-4 ${
+                                viewMode === 'split' ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-2'
+                              }`}
+                            >
+                              {filteredResults.map((prop, idx) => {
+                                const isSelected = idx === selectedMapIdx || idx === hoveredIdx;
+                                const isSaved = shortlistKeys.has(getPropertyKey(prop));
+                                return (
+                                  <div
+                                    key={idx}
+                                    ref={(el) => {
+                                      cardRefs.current[idx] = el;
+                                    }}
+                                    onMouseEnter={() => setHoveredIdx(idx)}
+                                    onMouseLeave={() => setHoveredIdx(null)}
+                                    className={`p-5 rounded-3xl glass-card flex flex-col justify-between gap-3.5 group transition-all ${
+                                      isSelected
+                                        ? 'border-purple-400/60 ring-2 ring-purple-500/20 bg-slate-900/75'
+                                        : ''
+                                    }`}
+                                  >
+                                    <div>
+                                      <div className="flex justify-between items-start gap-2 mb-2.5">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          <div className="p-1.5 rounded-xl bg-blue-500/10 border border-blue-500/20">
+                                            <Building className="w-4 h-4 text-blue-400" />
+                                          </div>
+                                          <span className="text-[11px] font-bold uppercase tracking-wider text-blue-400">
+                                            {prop.source}
+                                          </span>
+                                          {typeof prop.distance_km === 'number' && (
+                                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-300 font-medium flex items-center gap-1">
+                                              <Navigation className="w-2.5 h-2.5" /> {prop.distance_km} km
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className="flex items-center gap-2 shrink-0">
+                                          <span className="text-base sm:text-lg font-extrabold text-white whitespace-nowrap">
+                                            {prop.rent}
+                                          </span>
+                                          <button
+                                            type="button"
+                                            onClick={() => toggleShortlist(prop)}
+                                            aria-label={isSaved ? 'Remove from shortlist' : 'Save to shortlist'}
+                                            className={`p-1.5 rounded-xl border transition-colors ${
+                                              isSaved
+                                                ? 'bg-purple-600/30 border-purple-400/50 text-purple-200'
+                                                : 'bg-white/5 border-white/10 text-slate-400 hover:text-white'
+                                            }`}
+                                          >
+                                            <Bookmark className={`w-3.5 h-3.5 ${isSaved ? 'fill-current' : ''}`} />
+                                          </button>
+                                        </div>
+                                      </div>
+
+                                      <h4
+                                        onClick={() => setSelectedProperty(prop)}
+                                        className="font-bold text-base mb-1 line-clamp-2 cursor-pointer group-hover:text-blue-400 transition-colors"
+                                      >
+                                        {prop.name}
+                                      </h4>
+
+                                      <div className="flex items-center gap-1.5 text-slate-300 text-xs">
+                                        <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                        <span className="line-clamp-1">{prop.location}</span>
+                                      </div>
+
+                                      {prop.ai_summary && (
+                                        <p className="text-xs text-slate-400 line-clamp-2 mt-2">{prop.ai_summary}</p>
+                                      )}
+
+                                      <div className="grid grid-cols-3 gap-2 mt-3.5">
+                                        <div className="text-xs bg-white/5 py-1.5 px-2 rounded-xl border border-white/5 text-center">
+                                          <span className="text-slate-500 block text-[10px]">Beds</span>
+                                          <span className="font-semibold text-slate-200">{prop.beds || 'N/A'}</span>
+                                        </div>
+                                        <div className="text-xs bg-white/5 py-1.5 px-2 rounded-xl border border-white/5 text-center">
+                                          <span className="text-slate-500 block text-[10px]">Area</span>
+                                          <span className="font-semibold text-slate-200 truncate block">
+                                            {prop.area_sqft || 'N/A'}
+                                          </span>
+                                        </div>
+                                        <div className="text-xs bg-white/5 py-1.5 px-2 rounded-xl border border-white/5 text-center">
+                                          <span className="text-slate-500 block text-[10px]">Furnish</span>
+                                          <span className="font-semibold text-slate-200 truncate block">
+                                            {prop.furnishing || 'N/A'}
+                                          </span>
+                                        </div>
+                                      </div>
+
+                                      {prop.amenities && prop.amenities.length > 0 && (
+                                        <div className="flex flex-wrap gap-1.5 mt-3">
+                                          {prop.amenities.slice(0, 4).map((am, aIdx) => (
+                                            <span
+                                              key={aIdx}
+                                              className="text-[10px] px-2 py-0.5 rounded-md bg-white/5 text-slate-300 border border-white/5"
+                                            >
+                                              {am}
+                                            </span>
+                                          ))}
+                                        </div>
+                                      )}
+                                    </div>
+
+                                    <div className="flex justify-between items-center pt-3 border-t border-white/5">
+                                      <div className="flex items-center gap-2">
+                                        {prop.listed_by && prop.listed_by !== 'N/A' && (
+                                          <span
+                                            className={`text-[10px] px-2.5 py-0.5 rounded-full font-bold ${
+                                              prop.listed_by === 'By Owner'
+                                                ? 'bg-emerald-500/20 text-emerald-300'
+                                                : 'bg-purple-500/20 text-purple-300'
+                                            }`}
+                                          >
+                                            {prop.listed_by}
+                                          </span>
+                                        )}
+                                        {typeof prop.lat === 'number' && viewMode === 'split' && (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleSelectPin(idx)}
+                                            className="text-[11px] text-slate-400 hover:text-blue-300 transition-colors"
+                                          >
+                                            Locate on map
+                                          </button>
+                                        )}
+                                      </div>
+                                      <div className="flex items-center gap-3">
+                                        {prop.link && (
+                                          <a
+                                            href={prop.link}
+                                            target="_blank"
+                                            rel="noreferrer"
+                                            className="text-slate-400 hover:text-blue-300 transition-colors flex items-center gap-1 text-xs"
+                                          >
+                                            Source <ExternalLink className="w-3 h-3" />
+                                          </a>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() => setSelectedProperty(prop)}
+                                          className="text-blue-400 hover:text-white transition-colors flex items-center gap-1 text-xs font-semibold"
+                                        >
+                                          View details
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
                       )}
                     </div>
                   )}
                 </div>
-
-                {/* Market Insights Strip */}
-                {status.summary && status.summary.total > 0 && (
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                    <div className="p-4 rounded-2xl glass-card">
-                      <p className="text-[11px] uppercase tracking-wider text-slate-400 flex items-center gap-1">
-                        <TrendingUp className="w-3.5 h-3.5 text-blue-400" /> Avg Rent
-                      </p>
-                      <p className="text-lg font-bold text-white mt-1">
-                        {status.summary.avg_rent
-                          ? `${status.summary.currency}${status.summary.avg_rent.toLocaleString()}`
-                          : 'N/A'}
-                      </p>
-                    </div>
-                    <div className="p-4 rounded-2xl glass-card">
-                      <p className="text-[11px] uppercase tracking-wider text-slate-400">Median Rent</p>
-                      <p className="text-lg font-bold text-white mt-1">
-                        {status.summary.median_rent
-                          ? `${status.summary.currency}${status.summary.median_rent.toLocaleString()}`
-                          : 'N/A'}
-                      </p>
-                    </div>
-                    <div className="p-4 rounded-2xl glass-card">
-                      <p className="text-[11px] uppercase tracking-wider text-slate-400">Rent Range</p>
-                      <p className="text-sm font-bold text-emerald-300 mt-1.5">
-                        {status.summary.min_rent && status.summary.max_rent
-                          ? `${status.summary.currency}${status.summary.min_rent.toLocaleString()} – ${status.summary.currency}${status.summary.max_rent.toLocaleString()}`
-                          : 'N/A'}
-                      </p>
-                    </div>
-                    <div className="p-4 rounded-2xl glass-card">
-                      <p className="text-[11px] uppercase tracking-wider text-slate-400 flex items-center gap-1">
-                        <UserCheck className="w-3.5 h-3.5 text-emerald-400" /> Direct Owner
-                      </p>
-                      <p className="text-lg font-bold text-white mt-1">
-                        {status.summary.owner_count} / {status.summary.total}
-                      </p>
-                    </div>
-                  </div>
-                )}
-
-                {/* Filter & Sort Toolbar */}
-                {status.results.length > 0 && (
-                  <div className="flex flex-wrap gap-3 items-center justify-between p-3.5 rounded-2xl bg-slate-900/50 border border-white/10">
-                    <div className="relative flex-1 min-w-[180px]">
-                      <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        value={resultFilterText}
-                        onChange={(e) => setResultFilterText(e.target.value)}
-                        placeholder="Filter by locality, society, or amenity..."
-                        className="w-full bg-slate-950/60 border border-white/10 rounded-xl py-2 pl-9 pr-3 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500/40"
-                      />
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <div className="flex rounded-xl bg-slate-950/60 p-1 border border-white/10 text-xs">
-                        {(['all', 'owner', 'agent'] as const).map((f) => (
-                          <button
-                            key={f}
-                            type="button"
-                            onClick={() => setListedByFilter(f)}
-                            className={`px-2.5 py-1 rounded-lg capitalize font-medium transition-colors ${
-                              listedByFilter === f ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'
-                            }`}
-                          >
-                            {f}
-                          </button>
-                        ))}
-                      </div>
-                      <div className="relative flex items-center">
-                        <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none" />
-                        <select
-                          value={sortBy}
-                          onChange={(e) => setSortBy(e.target.value as any)}
-                          className="pl-8 pr-3 py-2 rounded-xl bg-slate-950/60 border border-white/10 text-xs text-slate-200 focus:outline-none"
-                        >
-                          <option value="default" className="bg-slate-900">Sort: Relevance</option>
-                          <option value="rent_asc" className="bg-slate-900">Rent: Low → High</option>
-                          <option value="rent_desc" className="bg-slate-900">Rent: High → Low</option>
-                        </select>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {filteredResults.length === 0 ? (
-                  <div className="p-14 glass rounded-3xl text-center space-y-2 border border-white/10">
-                    <h4 className="text-lg font-semibold text-white">No matching rentals found</h4>
-                    <p className="text-sm text-slate-400">
-                      Try widening your budget range, switching BHK to &ldquo;Any&rdquo;, or checking another city.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {filteredResults.map((prop, idx) => (
-                      <div
-                        key={idx}
-                        className="p-6 rounded-3xl glass-card flex flex-col justify-between gap-4 group"
-                      >
-                        <div>
-                          <div className="flex justify-between items-start gap-3 mb-3">
-                            <div className="flex items-center gap-2">
-                              <div className="p-2 rounded-xl bg-blue-500/10 border border-blue-500/20">
-                                <Building className="w-4 h-4 text-blue-400" />
-                              </div>
-                              <span className="text-[11px] font-bold uppercase tracking-wider text-blue-400">
-                                {prop.source}
-                              </span>
-                            </div>
-                            <span className="text-xl font-extrabold text-white whitespace-nowrap">
-                              {prop.rent}
-                            </span>
-                          </div>
-
-                          <h4
-                            onClick={() => setSelectedProperty(prop)}
-                            className="font-bold text-base mb-1.5 line-clamp-2 cursor-pointer group-hover:text-blue-400 transition-colors"
-                          >
-                            {prop.name}
-                          </h4>
-
-                          <div className="flex items-center gap-1.5 text-slate-300 text-xs mb-1">
-                            <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                            <span className="line-clamp-1">{prop.location}</span>
-                          </div>
-
-                          {prop.ai_summary && (
-                            <p className="text-xs text-slate-400 line-clamp-2 mt-2">{prop.ai_summary}</p>
-                          )}
-
-                          <div className="grid grid-cols-3 gap-2 mt-4">
-                            <div className="text-xs bg-white/5 py-1.5 px-2.5 rounded-xl border border-white/5 text-center">
-                              <span className="text-slate-500 block text-[10px]">Beds</span>
-                              <span className="font-semibold text-slate-200">{prop.beds || 'N/A'}</span>
-                            </div>
-                            <div className="text-xs bg-white/5 py-1.5 px-2.5 rounded-xl border border-white/5 text-center">
-                              <span className="text-slate-500 block text-[10px]">Area</span>
-                              <span className="font-semibold text-slate-200 truncate block">
-                                {prop.area_sqft || 'N/A'}
-                              </span>
-                            </div>
-                            <div className="text-xs bg-white/5 py-1.5 px-2.5 rounded-xl border border-white/5 text-center">
-                              <span className="text-slate-500 block text-[10px]">Furnish</span>
-                              <span className="font-semibold text-slate-200 truncate block">
-                                {prop.furnishing || 'N/A'}
-                              </span>
-                            </div>
-                          </div>
-
-                          {prop.amenities && prop.amenities.length > 0 && (
-                            <div className="flex flex-wrap gap-1.5 mt-3">
-                              {prop.amenities.slice(0, 3).map((am, aIdx) => (
-                                <span
-                                  key={aIdx}
-                                  className="text-[10px] px-2 py-0.5 rounded-md bg-white/5 text-slate-300 border border-white/5"
-                                >
-                                  {am}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="flex justify-between items-center pt-3 border-t border-white/5">
-                          <div className="flex items-center gap-2">
-                            {prop.listed_by && prop.listed_by !== 'N/A' && (
-                              <span
-                                className={`text-[10px] px-2.5 py-0.5 rounded-full font-bold ${
-                                  prop.listed_by === 'By Owner'
-                                    ? 'bg-emerald-500/20 text-emerald-300'
-                                    : 'bg-purple-500/20 text-purple-300'
-                                }`}
-                              >
-                                {prop.listed_by}
-                              </span>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-3">
-                            {prop.link && (
-                              <a
-                                href={prop.link}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="text-slate-400 hover:text-blue-300 transition-colors flex items-center gap-1 text-xs"
-                                title="Open original listing"
-                              >
-                                Source <ExternalLink className="w-3 h-3" />
-                              </a>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => setSelectedProperty(prop)}
-                              className="text-blue-400 hover:text-white transition-colors flex items-center gap-1 text-xs font-semibold"
-                            >
-                              View details <ArrowRight className="w-3 h-3" />
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="flex-1 flex flex-col items-center justify-center p-16 glass rounded-3xl border-dashed border-2 border-white/10 text-center space-y-4">
-                <div className="w-16 h-16 rounded-2xl bg-blue-500/10 flex items-center justify-center">
-                  <Building className="w-8 h-8 text-blue-400/70" />
-                </div>
-                <div className="space-y-1.5 max-w-md">
-                  <h3 className="text-xl font-bold text-white">Ready to Discover Rentals</h3>
-                  <p className="text-slate-400 text-sm">
-                    Pick a city preset or enter any neighborhood, choose your budget and BHK, and click{' '}
-                    <strong>Launch Rental Agent</strong> to fetch live listings and export to Excel.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowAiModal(true)}
-                  className="px-4 py-2 rounded-xl bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/30 text-purple-200 text-xs font-semibold flex items-center gap-2 transition-colors"
-                >
-                  <KeyRound className="w-4 h-4" />
-                  Manage AI Keys &amp; Free Providers
-                </button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
-        </div>
+        )}
       </main>
 
-      <footer className="max-w-7xl mx-auto mt-16 pt-6 border-t border-white/5 text-center text-slate-500 text-xs">
-        <p>RentalAgent.ai — Multi-source real-time rental discovery. Always verify properties before payment.</p>
+      <footer className="max-w-[1440px] w-full mx-auto px-4 md:px-6 lg:px-8 py-6 border-t border-white/5 text-center text-slate-500 text-xs">
+        <p>RentalAgent.ai — SaaS Rental Discovery &amp; Analytics. Always verify properties before payment.</p>
       </footer>
 
       <AiSettingsModal

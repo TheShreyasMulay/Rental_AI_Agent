@@ -60,3 +60,6 @@ Open `http://localhost:5173`.
 ```bash
 python -m unittest discover -s tests -v
 ```
+
+## Known Issues & QA Report
+See [ISSUES.md](./ISSUES.md) for a full log of resolved bugs (with root causes and expected results) and open SaaS roadmap items.

@@ -14,6 +14,7 @@ import pandas as pd
 
 from backend.ai_processor import AIProcessor, _heuristic_enrich, mask_key
 from backend.excel_generator import ExcelGenerator
+from backend.geocoder import enrich_listings_coordinates, geocode_query, haversine_km
 from backend.main import _compute_summary, _load_history, app, jobs
 from backend.scraper import (
     PropertyScraper,
@@ -168,6 +169,38 @@ class TestAIAndExcel(unittest.TestCase):
         self.assertEqual(summary["currency"], "£")
         self.assertEqual(summary["avg_rent"], 1700)
 
+    def test_geocoder_and_coordinate_enrichment(self):
+        dist = haversine_km(18.5590, 73.7868, 18.5913, 73.7389)  # Baner to Hinjawadi
+        self.assertGreater(dist, 4.0)
+        self.assertLess(dist, 9.0)
+
+        async def _run():
+            geo = await geocode_query("Baner, Pune", limit=3)
+            self.assertTrue(len(geo) >= 1)
+            self.assertAlmostEqual(geo[0]["lat"], 18.5590, places=2)
+
+            items = [
+                {"title": "2 BHK Flat", "price": "₹25,000/mo", "location": "Baner, Pune"},
+                {"title": "3 BHK Flat", "price": "₹38,000/mo", "location": "Kharadi, Pune"},
+                {"title": "2 BHK Salunke", "price": "₹33,000/mo", "location": "Salunke Vihar Road, Pune"},
+                {"title": "Unknown Far Place", "price": "₹12,000/mo", "location": "NonexistentRemoteVillageXYZ"},
+            ]
+            enriched = await enrich_listings_coordinates(items, 18.5590, 73.7868, "Baner, Pune")
+            self.assertEqual(len(enriched), 4)
+            self.assertIsNotNone(enriched[0].get("lat"))
+            self.assertIsNotNone(enriched[0].get("distance_km"))
+            self.assertLess(enriched[0]["distance_km"], 1.0)
+            self.assertGreater(enriched[1]["distance_km"], 12.0)
+            self.assertGreater(enriched[2]["distance_km"], 12.0)
+            self.assertIsNone(enriched[3].get("lat"))
+            self.assertIsNone(enriched[3].get("distance_km"))
+
+            ai_enriched = _heuristic_enrich(enriched[0])
+            self.assertEqual(ai_enriched["lat"], enriched[0]["lat"])
+            self.assertEqual(ai_enriched["distance_km"], enriched[0]["distance_km"])
+
+        asyncio.run(_run())
+
 
 class TestFastAPIEndpoints(unittest.TestCase):
     def test_health_config_and_scoping(self):
@@ -183,6 +216,10 @@ class TestFastAPIEndpoints(unittest.TestCase):
                 ids = [p["id"] for p in cfg.json()["providers"]]
                 self.assertIn("gemini", ids)
                 self.assertIn("groq", ids)
+
+                geo_res = await client.get("/geocode", params={"q": "Baner, Pune", "limit": 3})
+                self.assertEqual(geo_res.status_code, 200)
+                self.assertTrue(len(geo_res.json()["results"]) >= 1)
 
                 jobs["scoped-job"] = {
                     "id": "scoped-job",

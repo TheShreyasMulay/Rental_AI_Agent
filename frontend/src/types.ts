@@ -15,6 +15,23 @@ export interface Property {
   source: string;
   link?: string;
   ai_summary?: string;
+  lat?: number | null;
+  lng?: number | null;
+  coord_precision?: 'exact' | 'neighborhood';
+  distance_km?: number | null;
+}
+
+export interface MapCenter {
+  lat: number | null;
+  lng: number | null;
+  radius_km?: number | null;
+}
+
+export interface GeocodeResult {
+  display_name: string;
+  short_name: string;
+  lat: number;
+  lng: number;
 }
 
 export interface JobSummaryStats {
@@ -33,6 +50,7 @@ export interface JobStatus {
   status: 'pending' | 'scraping' | 'processing_ai' | 'generating_excel' | 'completed' | 'failed';
   progress_pct?: number;
   created_at?: string;
+  map_center?: MapCenter;
   query?: {
     location?: string;
     min_price?: number;
@@ -41,6 +59,9 @@ export interface JobStatus {
     property_type?: string;
     furnishing?: string;
     sources?: string[];
+    center_lat?: number | null;
+    center_lng?: number | null;
+    radius_km?: number | null;
   };
   logs?: string[];
   source_stats?: Record<string, number>;
