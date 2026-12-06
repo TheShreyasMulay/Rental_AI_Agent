@@ -92,6 +92,12 @@ export const PropertyDetailModal: React.FC<Props> = ({ property, onClose }) => {
                 <MapPin className="w-4 h-4 shrink-0" />
                 {property.location}
               </p>
+              {typeof property.distance_km === 'number' && (
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  {property.distance_km} km from search center
+                  {property.coord_precision === 'neighborhood' ? ' (approx. area)' : ''}
+                </p>
+              )}
             </div>
           </div>
 
