@@ -51,6 +51,47 @@ SEED_COORDINATES: Dict[str, Tuple[float, float, str]] = {
     "dhanori, pune": (18.5959, 73.8966, "Dhanori, Pune, Maharashtra"),
     "sinhagad road, pune": (18.4727, 73.8199, "Sinhagad Road, Pune, Maharashtra"),
     "warje, pune": (18.4865, 73.7968, "Warje, Pune, Maharashtra"),
+    "sus, pune": (18.5469, 73.7517, "Sus, Pune, Maharashtra"),
+    "pashan, pune": (18.5367, 73.7921, "Pashan, Pune, Maharashtra"),
+    "mahalunge, pune": (18.5736, 73.7586, "Mahalunge, Pune, Maharashtra"),
+    "wakad road, pune": (18.5987, 73.7611, "Wakad, Pune, Maharashtra"),
+    "pimpri, pune": (18.6298, 73.7997, "Pimpri, Pune, Maharashtra"),
+    "chinchwad, pune": (18.6279, 73.7850, "Chinchwad, Pune, Maharashtra"),
+    "akurdi, pune": (18.6492, 73.7652, "Akurdi, Pune, Maharashtra"),
+    "nigdi, pune": (18.6517, 73.7686, "Nigdi, Pune, Maharashtra"),
+    "bhosari, pune": (18.6292, 73.8458, "Bhosari, Pune, Maharashtra"),
+    "moshi, pune": (18.6776, 73.8473, "Moshi, Pune, Maharashtra"),
+    "chikhali, pune": (18.6789, 73.8091, "Chikhali, Pune, Maharashtra"),
+    "shivajinagar, pune": (18.5308, 73.8475, "Shivajinagar, Pune, Maharashtra"),
+    "deccan, pune": (18.5167, 73.8414, "Deccan Gymkhana, Pune, Maharashtra"),
+    "camp, pune": (18.5126, 73.8797, "Camp, Pune, Maharashtra"),
+    "yerwada, pune": (18.5529, 73.8797, "Yerwada, Pune, Maharashtra"),
+    "keshav nagar, pune": (18.5332, 73.9517, "Keshav Nagar, Pune, Maharashtra"),
+    "manjri, pune": (18.4998, 73.9721, "Manjri, Pune, Maharashtra"),
+    "manjari, pune": (18.4998, 73.9721, "Manjari, Pune, Maharashtra"),
+    "thergaon, pune": (18.6134, 73.7676, "Thergaon, Pimpri-Chinchwad, Pune"),
+    "life republic, pune": (18.6061, 73.7192, "Life Republic, Hinjawadi, Pune"),
+    "katraj, pune": (18.4529, 73.8652, "Katraj, Pune, Maharashtra"),
+    "ambegaon, pune": (18.4488, 73.8384, "Ambegaon, Pune, Maharashtra"),
+    "narhe, pune": (18.4479, 73.8229, "Narhe, Pune, Maharashtra"),
+    "dhankawadi, pune": (18.4665, 73.8548, "Dhankawadi, Pune, Maharashtra"),
+    "bibwewadi, pune": (18.4748, 73.8648, "Bibwewadi, Pune, Maharashtra"),
+    "nibm, pune": (18.4728, 73.8965, "NIBM Road, Pune, Maharashtra"),
+    "wanowrie, pune": (18.4879, 73.9001, "Wanowrie, Pune, Maharashtra"),
+    "salunke vihar, pune": (18.4807, 73.9021, "Salunke Vihar, Pune, Maharashtra"),
+    "mohammadwadi, pune": (18.4744, 73.9175, "Mohammadwadi, Pune, Maharashtra"),
+    "undri, pune": (18.4526, 73.9114, "Undri, Pune, Maharashtra"),
+    "handewadi, pune": (18.4722, 73.9412, "Handewadi, Pune, Maharashtra"),
+    "karve nagar, pune": (18.4910, 73.8169, "Karve Nagar, Pune, Maharashtra"),
+    "erandwane, pune": (18.5082, 73.8322, "Erandwane, Pune, Maharashtra"),
+    "khadki, pune": (18.5625, 73.8407, "Khadki, Pune, Maharashtra"),
+    "vishrantwadi, pune": (18.5734, 73.8780, "Vishrantwadi, Pune, Maharashtra"),
+    "tingre nagar, pune": (18.5830, 73.8935, "Tingre Nagar, Pune, Maharashtra"),
+    "wadgaon sheri, pune": (18.5527, 73.9248, "Wadgaon Sheri, Pune, Maharashtra"),
+    "chandan nagar, pune": (18.5603, 73.9306, "Chandan Nagar, Pune, Maharashtra"),
+    "pirangut, pune": (18.5113, 73.6815, "Pirangut, Pune, Maharashtra"),
+    "chakan, pune": (18.7606, 73.8636, "Chakan, Pune, Maharashtra"),
+    "talegaon, pune": (18.7376, 73.6746, "Talegaon Dabhade, Pune, Maharashtra"),
     # Major Indian Cities & Localities
     "mumbai, maharashtra": (19.0760, 72.8777, "Mumbai, Maharashtra, India"),
     "mumbai": (19.0760, 72.8777, "Mumbai, Maharashtra, India"),
@@ -169,11 +210,21 @@ def _lookup_seed(query: str) -> Optional[Tuple[float, float, str]]:
         pair = f"{parts[0]}, {parts[-1]}"
         if pair in SEED_COORDINATES:
             return SEED_COORDINATES[pair]
-    # Try matching locality prefix inside known seeds (e.g. 'Hinjawadi Phase 1, Pune')
-    for seed_key, coords in SEED_COORDINATES.items():
-        seed_head = seed_key.split(",")[0]
-        if len(seed_head) >= 4 and seed_head in alt and ("," not in seed_key or seed_key.split(",")[-1].strip() in alt):
-            return coords
+    # Try matching locality prefix inside known seeds, longest/most-specific head first,
+    # and never match a bare city key (no comma) against a multi-part locality string.
+    alt_has_comma = "," in alt
+    sorted_seeds = sorted(
+        SEED_COORDINATES.items(),
+        key=lambda kv: len(kv[0].split(",")[0].strip()),
+        reverse=True,
+    )
+    for seed_key, coords in sorted_seeds:
+        seed_head = seed_key.split(",")[0].strip()
+        if "," not in seed_key and alt_has_comma:
+            continue
+        if len(seed_head) >= 4 and re.search(rf"\b{re.escape(seed_head)}\b", alt):
+            if not alt_has_comma or "," not in seed_key or seed_key.split(",")[-1].strip() in alt:
+                return coords
     return None
 
 
@@ -311,20 +362,21 @@ async def enrich_listings_coordinates(
         if isinstance(item.get("lat"), (int, float)) and isinstance(item.get("lng"), (int, float)):
             continue
         loc_str = (item.get("location") or fallback_location or "").strip()
-        if not loc_str or _lookup_seed(loc_str):
+        addr_str = (item.get("address") or "").strip()
+        if not loc_str or _lookup_seed(loc_str) or (addr_str and _lookup_seed(addr_str)):
             continue
         norm = _normalize_place_key(loc_str)
         if norm not in seen_queries and f"point:{norm}" not in _cache:
             seen_queries.add(norm)
             unresolved_queries.append(loc_str)
 
-    # Cap live Nominatim lookups per job to keep searches fast (at most 5 unique new localities)
-    for q in unresolved_queries[:5]:
+    # Cap live Nominatim lookups per job to keep searches responsive
+    for q in unresolved_queries[:4]:
         norm = _normalize_place_key(q)
         found = await geocode_query(q, limit=1)
         if found:
             _cache[f"point:{norm}"] = (found[0]["lat"], found[0]["lng"])
-    if unresolved_queries[:5]:
+    if unresolved_queries[:4]:
         _save_cache()
 
     enriched: List[Dict] = []
@@ -335,19 +387,30 @@ async def enrich_listings_coordinates(
 
         if not (isinstance(lat, (int, float)) and isinstance(lng, (int, float))):
             precision = "neighborhood"
-            loc_str = (item.get("location") or fallback_location or "").strip()
+            loc_str = (item.get("location") or "").strip()
+            addr_str = (item.get("address") or "").strip()
+            name_str = (item.get("name") or item.get("title") or "").strip()
             norm = _normalize_place_key(loc_str)
-            seed = _lookup_seed(loc_str)
+            seed = (
+                (_lookup_seed(loc_str) if loc_str else None)
+                or (_lookup_seed(addr_str) if addr_str else None)
+                or (_lookup_seed(name_str) if name_str else None)
+            )
             if seed:
                 base_lat, base_lng = seed[0], seed[1]
-            elif f"point:{norm}" in _cache:
+            elif norm and f"point:{norm}" in _cache:
                 base_lat, base_lng = _cache[f"point:{norm}"]
             else:
-                fb_seed = _lookup_seed(fallback_location)
-                if fb_seed:
-                    base_lat, base_lng = fb_seed[0], fb_seed[1]
-                elif center_lat is not None and center_lng is not None:
-                    base_lat, base_lng = center_lat, center_lng
+                # Only fall back to fallback_location when no specific locality was parsed,
+                # never snap an unknown far-away locality onto the search center pin.
+                if not loc_str or loc_str.lower() == (fallback_location or "").strip().lower():
+                    fb_seed = _lookup_seed(fallback_location)
+                    if fb_seed:
+                        base_lat, base_lng = fb_seed[0], fb_seed[1]
+                    elif center_lat is not None and center_lng is not None:
+                        base_lat, base_lng = center_lat, center_lng
+                    else:
+                        base_lat, base_lng = None, None
                 else:
                     base_lat, base_lng = None, None
 

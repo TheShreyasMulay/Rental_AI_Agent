@@ -1,7 +1,7 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { Crosshair, Navigation, Search } from 'lucide-react';
+import { Crosshair, Moon, Navigation, Search, Sun } from 'lucide-react';
 import { Property } from '../types';
 
 interface Props {
@@ -56,10 +56,25 @@ export const PropertyMap: React.FC<Props> = ({
   const mapRef = useRef<L.Map | null>(null);
   const centerLayerRef = useRef<L.LayerGroup | null>(null);
   const markersLayerRef = useRef<L.LayerGroup | null>(null);
-  const markerMapRef = useRef<Map<number, L.Marker>>(new Map());
+  const markerMapRef = useRef<Map<number, { marker: L.Marker; prop: Property }>>(new Map());
   const onPickRef = useRef(onMapPickLocation);
   const onSelectRef = useRef(onSelectProperty);
   const onDetailRef = useRef(onOpenDetail);
+  const [darkTiles, setDarkTiles] = useState(true);
+
+  const buildMarkerIcon = (prop: Property, isActive: boolean) => {
+    const pill = formatCompactPrice(prop.rent, prop.rent_value);
+    const isOwner = prop.listed_by === 'By Owner';
+    const bg = isActive ? '#9333ea' : isOwner ? '#059669' : '#1e293b';
+    const border = isActive ? '#f0abfc' : isOwner ? '#34d399' : '#60a5fa';
+    const scale = isActive ? 'transform:scale(1.15);' : '';
+    return L.divIcon({
+      className: 'price-pill-marker',
+      html: `<div style="display:inline-flex;align-items:center;justify-content:center;padding:3px 9px;border-radius:9999px;background:${bg};color:#ffffff;font-weight:700;font-size:11px;border:1.5px solid ${border};box-shadow:0 4px 12px rgba(0,0,0,0.55);white-space:nowrap;transition:transform 0.15s ease;${scale}">${escapeHtml(pill)}</div>`,
+      iconSize: [56, 24],
+      iconAnchor: [28, 12],
+    });
+  };
 
   onPickRef.current = onMapPickLocation;
   onSelectRef.current = onSelectProperty;
@@ -75,9 +90,8 @@ export const PropertyMap: React.FC<Props> = ({
       zoomControl: true,
     });
 
-    L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-      attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
-      subdomains: 'abcd',
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap contributors',
       maxZoom: 19,
     }).addTo(map);
 
@@ -147,12 +161,13 @@ export const PropertyMap: React.FC<Props> = ({
     }
   }, [center.lat, center.lng, radiusKm]);
 
-  // Render property markers
+  // Render property markers when properties list changes
   useEffect(() => {
     const map = mapRef.current;
     const layer = markersLayerRef.current;
     if (!map || !layer) return;
 
+    map.closePopup();
     layer.clearLayers();
     markerMapRef.current.clear();
 
@@ -162,24 +177,10 @@ export const PropertyMap: React.FC<Props> = ({
       if (typeof prop.lat !== 'number' || typeof prop.lng !== 'number') return;
       boundsPoints.push([prop.lat, prop.lng]);
 
-      const isActive = idx === hoveredIndex || idx === selectedIndex;
-      const pill = formatCompactPrice(prop.rent, prop.rent_value);
       const isOwner = prop.listed_by === 'By Owner';
-
-      const bg = isActive ? '#9333ea' : isOwner ? '#059669' : '#1e293b';
-      const border = isActive ? '#f0abfc' : isOwner ? '#34d399' : '#60a5fa';
-      const scale = isActive ? 'transform:scale(1.15);' : '';
-
-      const icon = L.divIcon({
-        className: 'price-pill-marker',
-        html: `<div style="display:inline-flex;align-items:center;justify-content:center;padding:3px 9px;border-radius:9999px;background:${bg};color:#ffffff;font-weight:700;font-size:11px;border:1.5px solid ${border};box-shadow:0 4px 12px rgba(0,0,0,0.55);white-space:nowrap;transition:transform 0.15s ease;${scale}">${escapeHtml(pill)}</div>`,
-        iconSize: [56, 24],
-        iconAnchor: [28, 12],
-      });
-
       const marker = L.marker([prop.lat, prop.lng], {
-        icon,
-        zIndexOffset: isActive ? 900 : isOwner ? 200 : 100,
+        icon: buildMarkerIcon(prop, false),
+        zIndexOffset: isOwner ? 200 : 100,
       }).addTo(layer);
 
       const distLabel =
@@ -233,20 +234,30 @@ export const PropertyMap: React.FC<Props> = ({
         onSelectRef.current(idx);
       });
 
-      markerMapRef.current.set(idx, marker);
+      markerMapRef.current.set(idx, { marker, prop });
     });
 
     if (boundsPoints.length > 1 && !radiusKm) {
       map.fitBounds(L.latLngBounds(boundsPoints), { padding: [36, 36], maxZoom: 14 });
     }
-  }, [properties, hoveredIndex, selectedIndex, center.lat, center.lng, radiusKm]);
+  }, [properties, center.lat, center.lng, radiusKm]);
 
-  // Open popup when selectedIndex changes externally
+  // Update marker highlight styles without recreating markers/popups
+  useEffect(() => {
+    markerMapRef.current.forEach(({ marker, prop }, idx) => {
+      const isActive = idx === hoveredIndex || idx === selectedIndex;
+      const isOwner = prop.listed_by === 'By Owner';
+      marker.setIcon(buildMarkerIcon(prop, isActive));
+      marker.setZIndexOffset(isActive ? 900 : isOwner ? 200 : 100);
+    });
+  }, [hoveredIndex, selectedIndex]);
+
+  // Open popup when selectedIndex changes
   useEffect(() => {
     if (selectedIndex === null) return;
-    const marker = markerMapRef.current.get(selectedIndex);
-    if (marker) {
-      marker.openPopup();
+    const entry = markerMapRef.current.get(selectedIndex);
+    if (entry && !entry.marker.isPopupOpen()) {
+      entry.marker.openPopup();
     }
   }, [selectedIndex]);
 
@@ -260,31 +271,45 @@ export const PropertyMap: React.FC<Props> = ({
 
   return (
     <div className="relative w-full h-full min-h-[380px] rounded-3xl overflow-hidden border border-white/10 shadow-2xl">
-      <div ref={containerRef} className="w-full h-full min-h-[380px] z-0" />
+      <div
+        ref={containerRef}
+        className={`w-full h-full min-h-[380px] z-0 ${darkTiles ? 'leaflet-dark-tiles' : ''}`}
+      />
 
-      {/* Top overlay: Interactive instructions + Radius quick-switch */}
-      <div className="absolute top-3 left-14 right-3 z-[400] flex flex-wrap items-center justify-between gap-2 pointer-events-none">
-        <div className="pointer-events-auto px-3 py-1.5 rounded-xl bg-slate-950/85 backdrop-blur-md border border-white/15 text-[11px] text-slate-200 flex items-center gap-2 shadow-lg">
+      {/* Top overlay: Interactive instructions + Radius quick-switch + Map Theme */}
+      <div className="absolute top-3 left-12 right-2.5 sm:left-14 sm:right-3 z-[400] flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+        <div className="hidden sm:flex pointer-events-auto px-3 py-1.5 rounded-xl bg-slate-950/85 backdrop-blur-md border border-white/15 text-[11px] text-slate-200 items-center gap-2 shadow-lg">
           <Crosshair className="w-3.5 h-3.5 text-blue-400 shrink-0" />
           <span>Click or drag pin to pick area</span>
         </div>
 
-        <div className="pointer-events-auto flex items-center gap-1 p-1 rounded-xl bg-slate-950/85 backdrop-blur-md border border-white/15 shadow-lg">
-          <Navigation className="w-3.5 h-3.5 text-blue-400 ml-1.5 mr-0.5" />
-          {radiusChoices.map((choice) => (
-            <button
-              key={choice.label}
-              type="button"
-              onClick={() => onRadiusChange(choice.value)}
-              className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
-                radiusKm === choice.value
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-300 hover:bg-white/10'
-              }`}
-            >
-              {choice.label}
-            </button>
-          ))}
+        <div className="pointer-events-auto flex items-center gap-1.5 ml-auto">
+          <button
+            type="button"
+            onClick={() => setDarkTiles((d) => !d)}
+            title={darkTiles ? 'Switch to Light Map' : 'Switch to Dark Map'}
+            className="p-1.5 sm:p-2 rounded-xl bg-slate-950/85 backdrop-blur-md border border-white/15 text-slate-200 hover:bg-slate-900 shadow-lg"
+          >
+            {darkTiles ? <Sun className="w-3.5 h-3.5 text-amber-300" /> : <Moon className="w-3.5 h-3.5 text-blue-300" />}
+          </button>
+
+          <div className="flex items-center gap-0.5 sm:gap-1 p-1 rounded-xl bg-slate-950/85 backdrop-blur-md border border-white/15 shadow-lg">
+            <Navigation className="hidden sm:block w-3.5 h-3.5 text-blue-400 ml-1.5 mr-0.5" />
+            {radiusChoices.map((choice) => (
+              <button
+                key={choice.label}
+                type="button"
+                onClick={() => onRadiusChange(choice.value)}
+                className={`px-1.5 sm:px-2 py-1 rounded-lg text-[10px] sm:text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  radiusKm === choice.value
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-300 hover:bg-white/10'
+                }`}
+              >
+                {choice.label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 

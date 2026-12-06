@@ -63,10 +63,10 @@ export const FilterBar: React.FC<Props> = ({
   };
 
   return (
-    <div className="p-4 rounded-3xl glass-card border border-white/10 space-y-3.5">
+    <div className="p-3.5 sm:p-4 rounded-3xl glass-card border border-white/10 space-y-3.5">
       {/* Row 1: Search + View Mode + Sort */}
-      <div className="flex flex-wrap gap-2.5 items-center justify-between">
-        <div className="relative flex-1 min-w-[200px]">
+      <div className="flex flex-col sm:flex-row flex-wrap gap-2.5 sm:items-center justify-between">
+        <div className="relative flex-1 min-w-0 sm:min-w-[200px]">
           <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
           <input
             type="text"
@@ -77,7 +77,7 @@ export const FilterBar: React.FC<Props> = ({
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2">
           {/* Sort */}
           <div className="relative flex items-center">
             <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none" />

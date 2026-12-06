@@ -210,12 +210,12 @@ def _pick_gemini_models(client, force_refresh: bool = False) -> List[str]:
         return list(_CACHED_GEMINI_MODELS)
 
     preferred = [
-        "gemini-flash-latest",
-        "gemini-3.5-flash",
-        "gemini-2.5-flash",
         "gemini-3.1-flash-lite",
-        "gemini-3.8-flash",
         "gemini-flash-lite-latest",
+        "gemini-3.5-flash",
+        "gemini-flash-latest",
+        "gemini-2.5-flash",
+        "gemini-3.8-flash",
     ]
     try:
         available = set()
@@ -382,19 +382,27 @@ class AIProcessor:
             from google import genai
             from google.genai import types
 
-            c = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=15000))
-            return c, _pick_gemini_models(c)
+            c = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=12000))
+            return c, _pick_gemini_models(c), types
 
-        client, models = await asyncio.wait_for(loop.run_in_executor(None, _init_and_pick), timeout=12.0)
+        client, models, types = await asyncio.wait_for(loop.run_in_executor(None, _init_and_pick), timeout=10.0)
+
+        def _gen_with_model(model_name: str):
+            try:
+                cfg = types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    thinking_config=types.ThinkingConfig(thinking_budget=0),
+                )
+                return client.models.generate_content(model=model_name, contents=prompt, config=cfg)
+            except Exception:
+                return client.models.generate_content(model=model_name, contents=prompt)
 
         last_err = None
-        for model in models:
+        for model in models[:2]:
             try:
                 resp = await asyncio.wait_for(
-                    loop.run_in_executor(
-                        None, lambda m=model: client.models.generate_content(model=m, contents=prompt)
-                    ),
-                    timeout=18.0,
+                    loop.run_in_executor(None, lambda m=model: _gen_with_model(m)),
+                    timeout=14.0,
                 )
                 return model, resp.text or ""
             except Exception as exc:
@@ -408,15 +416,13 @@ class AIProcessor:
             loop.run_in_executor(None, lambda: _pick_gemini_models(client, force_refresh=True)),
             timeout=8.0,
         )
-        for model in refreshed:
-            if model in models:
+        for model in refreshed[:2]:
+            if model in models[:2]:
                 continue
             try:
                 resp = await asyncio.wait_for(
-                    loop.run_in_executor(
-                        None, lambda m=model: client.models.generate_content(model=m, contents=prompt)
-                    ),
-                    timeout=18.0,
+                    loop.run_in_executor(None, lambda m=model: _gen_with_model(m)),
+                    timeout=14.0,
                 )
                 return model, resp.text or ""
             except Exception as exc:
@@ -523,19 +529,22 @@ class AIProcessor:
             return []
 
         candidates = self._candidate_providers()
-        batch_size = 12
+        batch_size = 15
         batches = [listings[i : i + batch_size] for i in range(0, len(listings), batch_size)]
 
         results: List[Dict] = []
         used_pairs: List[Tuple[str, str]] = []
-        for batch in batches:
-            if not candidates or self.preferred_provider == "heuristic":
-                enriched = [_heuristic_enrich(item) for item in batch]
-                prov, mod = "heuristic", "built-in"
-            else:
-                enriched, prov, mod = await self._process_batch_with_meta(batch, candidates)
-            results.extend(enriched)
-            used_pairs.append((prov, mod))
+        if not candidates or self.preferred_provider == "heuristic":
+            for batch in batches:
+                results.extend(_heuristic_enrich(item) for item in batch)
+                used_pairs.append(("heuristic", "built-in"))
+        else:
+            batch_outputs = await asyncio.gather(
+                *[self._process_batch_with_meta(batch, candidates) for batch in batches]
+            )
+            for enriched, prov, mod in batch_outputs:
+                results.extend(enriched)
+                used_pairs.append((prov, mod))
 
         unique_pairs = list(dict.fromkeys(used_pairs))
         if len(unique_pairs) == 1:

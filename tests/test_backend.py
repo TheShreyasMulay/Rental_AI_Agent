@@ -182,13 +182,18 @@ class TestAIAndExcel(unittest.TestCase):
             items = [
                 {"title": "2 BHK Flat", "price": "₹25,000/mo", "location": "Baner, Pune"},
                 {"title": "3 BHK Flat", "price": "₹38,000/mo", "location": "Kharadi, Pune"},
+                {"title": "2 BHK Salunke", "price": "₹33,000/mo", "location": "Salunke Vihar Road, Pune"},
+                {"title": "Unknown Far Place", "price": "₹12,000/mo", "location": "NonexistentRemoteVillageXYZ"},
             ]
-            enriched = await enrich_listings_coordinates(items, 18.5590, 73.7868, "Pune, Maharashtra")
-            self.assertEqual(len(enriched), 2)
+            enriched = await enrich_listings_coordinates(items, 18.5590, 73.7868, "Baner, Pune")
+            self.assertEqual(len(enriched), 4)
             self.assertIsNotNone(enriched[0].get("lat"))
             self.assertIsNotNone(enriched[0].get("distance_km"))
             self.assertLess(enriched[0]["distance_km"], 1.0)
             self.assertGreater(enriched[1]["distance_km"], 12.0)
+            self.assertGreater(enriched[2]["distance_km"], 12.0)
+            self.assertIsNone(enriched[3].get("lat"))
+            self.assertIsNone(enriched[3].get("distance_km"))
 
             ai_enriched = _heuristic_enrich(enriched[0])
             self.assertEqual(ai_enriched["lat"], enriched[0]["lat"])
