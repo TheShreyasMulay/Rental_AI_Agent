@@ -9,8 +9,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DOWNLOADS_DIR = os.path.join(BASE_DIR, "downloads")
+from backend.core.config import DOWNLOADS_DIR
+
 CACHE_PATH = os.path.join(DOWNLOADS_DIR, "geocode_cache.json")
 
 NOMINATIM_HEADERS = {

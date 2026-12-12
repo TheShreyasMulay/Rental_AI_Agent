@@ -2,9 +2,9 @@ import asyncio
 import os
 from dotenv import load_dotenv
 
-from backend.ai_processor import AIProcessor
-from backend.excel_generator import ExcelGenerator
-from backend.scraper import PropertyScraper
+from backend.agents.listing_ai_agent import AIProcessor
+from backend.services.excel_generator import ExcelGenerator
+from backend.services.scraper import PropertyScraper
 
 load_dotenv()
 

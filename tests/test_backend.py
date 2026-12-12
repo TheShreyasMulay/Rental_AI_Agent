@@ -12,11 +12,17 @@ import httpx
 import openpyxl
 import pandas as pd
 
-from backend.ai_processor import AIProcessor, _heuristic_enrich, mask_key
-from backend.excel_generator import ExcelGenerator
-from backend.geocoder import compute_nearby_pois, enrich_listings_coordinates, geocode_query, haversine_km
+from backend.agents.listing_ai_agent import AIProcessor, _heuristic_enrich
 from backend.main import _compute_summary, _load_history, app, jobs
-from backend.scraper import (
+from backend.prompts import (
+    get_healthcheck_prompt,
+    get_system_json_prompt,
+    render_listing_normalization_prompt,
+)
+from backend.providers import mask_key
+from backend.services.excel_generator import ExcelGenerator
+from backend.services.geocoder import compute_nearby_pois, enrich_listings_coordinates, geocode_query, haversine_km
+from backend.services.scraper import (
     PropertyScraper,
     _extract_rent_from_post_text,
     _parse_magicbricks_cards,
@@ -252,10 +258,18 @@ class TestFastAPIEndpoints(unittest.TestCase):
 
         asyncio.run(_check())
 
+    def test_prompts_loaded_externally(self):
+        self.assertEqual(get_healthcheck_prompt(), "Reply with OK")
+        self.assertIn("JSON", get_system_json_prompt())
+        rendered = render_listing_normalization_prompt([{"idx": 0, "title": "2 BHK Baner"}])
+        self.assertIn("Normalize and enrich these rental property listings", rendered)
+        self.assertIn("2 BHK Baner", rendered)
+
     def test_auth_flow_and_shortlist_sync(self):
         import httpx
+        import backend.core.security as security_mod
         import backend.main as main_mod
-        from backend.auth import AuthStore
+        from backend.services.auth_store import AuthStore
 
         async def _check():
             with tempfile.TemporaryDirectory() as tmp:
@@ -278,8 +292,8 @@ class TestFastAPIEndpoints(unittest.TestCase):
                     self.assertEqual(pg_store._format_sql("SELECT * FROM users WHERE email = ?"), "SELECT * FROM users WHERE email = %s")
                     self.assertTrue(mock_pg.called)
 
-                orig_store = main_mod.auth_store
-                main_mod.auth_store = AuthStore(os.path.join(tmp, "test_auth.db"))
+                orig_store = security_mod.auth_store
+                security_mod.auth_store = AuthStore(os.path.join(tmp, "test_auth.db"))
                 try:
                     transport = httpx.ASGITransport(app=main_mod.app)
                     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -350,7 +364,7 @@ class TestFastAPIEndpoints(unittest.TestCase):
                         me_other = await client.get("/auth/me", headers={"Authorization": f"Bearer {token}"})
                         self.assertEqual(me_other.status_code, 200)
                 finally:
-                    main_mod.auth_store = orig_store
+                    security_mod.auth_store = orig_store
 
         asyncio.run(_check())
 
