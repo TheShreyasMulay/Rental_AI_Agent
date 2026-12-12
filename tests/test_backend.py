@@ -252,6 +252,108 @@ class TestFastAPIEndpoints(unittest.TestCase):
 
         asyncio.run(_check())
 
+    def test_auth_flow_and_shortlist_sync(self):
+        import httpx
+        import backend.main as main_mod
+        from backend.auth import AuthStore
+
+        async def _check():
+            with tempfile.TemporaryDirectory() as tmp:
+                # Verify PostgreSQL DSN normalization & placeholder translation
+                from unittest.mock import MagicMock, patch
+                import psycopg
+
+                fake_cursor = MagicMock()
+                fake_cursor.fetchone.return_value = None
+                fake_cursor.fetchall.return_value = []
+                fake_conn = MagicMock()
+                fake_conn.cursor.return_value = fake_cursor
+                with patch.object(psycopg, "connect", return_value=fake_conn) as mock_pg:
+                    pg_store = AuthStore(
+                        os.path.join(tmp, "fallback.db"),
+                        database_url="postgres://user:pass@localhost:5432/rentals",
+                    )
+                    self.assertEqual(pg_store.backend_name, "postgres")
+                    self.assertEqual(pg_store.database_url, "postgresql://user:pass@localhost:5432/rentals")
+                    self.assertEqual(pg_store._format_sql("SELECT * FROM users WHERE email = ?"), "SELECT * FROM users WHERE email = %s")
+                    self.assertTrue(mock_pg.called)
+
+                orig_store = main_mod.auth_store
+                main_mod.auth_store = AuthStore(os.path.join(tmp, "test_auth.db"))
+                try:
+                    transport = httpx.ASGITransport(app=main_mod.app)
+                    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                        bad_pw = await client.post(
+                            "/auth/register",
+                            json={"name": "A", "email": "invalid", "password": "123"},
+                        )
+                        self.assertEqual(bad_pw.status_code, 400)
+
+                        reg = await client.post(
+                            "/auth/register",
+                            json={"name": "Shreyas", "email": "shreyas@example.com", "password": "secret123"},
+                        )
+                        self.assertEqual(reg.status_code, 200)
+                        token = reg.json()["token"]
+                        self.assertEqual(reg.json()["user"]["email"], "shreyas@example.com")
+
+                        dup = await client.post(
+                            "/auth/register",
+                            json={"name": "Shreyas 2", "email": "shreyas@example.com", "password": "secret123"},
+                        )
+                        self.assertEqual(dup.status_code, 409)
+
+                        bad_login = await client.post(
+                            "/auth/login",
+                            json={"email": "shreyas@example.com", "password": "wrongpassword"},
+                        )
+                        self.assertEqual(bad_login.status_code, 401)
+
+                        login = await client.post(
+                            "/auth/login",
+                            json={"email": "SHREYAS@example.com", "password": "secret123"},
+                        )
+                        self.assertEqual(login.status_code, 200)
+                        login_token = login.json()["token"]
+
+                        me = await client.get("/auth/me", headers={"Authorization": f"Bearer {login_token}"})
+                        self.assertEqual(me.status_code, 200)
+                        self.assertEqual(me.json()["user"]["name"], "Shreyas")
+
+                        unauth_sl = await client.get("/shortlist")
+                        self.assertEqual(unauth_sl.status_code, 401)
+
+                        sample_a = {"name": "2 BHK Baner", "rent": "₹30,000", "link": "https://example.com/1"}
+                        sample_b = {"name": "3 BHK Wakad", "rent": "₹38,000", "link": "https://example.com/2"}
+                        put_res = await client.put(
+                            "/shortlist",
+                            json={"items": [sample_a]},
+                            headers={"Authorization": f"Bearer {login_token}"},
+                        )
+                        self.assertEqual(put_res.status_code, 200)
+                        self.assertEqual(len(put_res.json()["items"]), 1)
+
+                        merge_res = await client.post(
+                            "/shortlist/merge",
+                            json={"items": [sample_a, sample_b]},
+                            headers={"Authorization": f"Bearer {login_token}"},
+                        )
+                        self.assertEqual(merge_res.status_code, 200)
+                        self.assertEqual(len(merge_res.json()["items"]), 2)
+
+                        out = await client.post("/auth/logout", headers={"Authorization": f"Bearer {login_token}"})
+                        self.assertEqual(out.status_code, 200)
+
+                        me_after = await client.get("/auth/me", headers={"Authorization": f"Bearer {login_token}"})
+                        self.assertEqual(me_after.status_code, 401)
+                        # Earlier registration token remains valid until logged out
+                        me_other = await client.get("/auth/me", headers={"Authorization": f"Bearer {token}"})
+                        self.assertEqual(me_other.status_code, 200)
+                finally:
+                    main_mod.auth_store = orig_store
+
+        asyncio.run(_check())
+
 
 if __name__ == "__main__":
     unittest.main()

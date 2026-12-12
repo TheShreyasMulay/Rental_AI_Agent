@@ -21,6 +21,7 @@ from backend.ai_processor import (
     mask_key,
     test_provider_connection,
 )
+from backend.auth import AuthStore
 from backend.excel_generator import ExcelGenerator
 from backend.geocoder import (
     enrich_listings_coordinates,
@@ -39,6 +40,7 @@ MAX_RETAINED_TERMINAL_JOBS = 15
 
 load_dotenv(ENV_PATH, override=False)
 os.makedirs(DOWNLOADS_DIR, exist_ok=True)
+auth_store = AuthStore(os.getenv("RENTAL_DB_PATH", os.path.join(DOWNLOADS_DIR, "rental_agent.db")))
 
 app = FastAPI(title="Rental Property Agent API", version="2.0.0")
 
@@ -187,15 +189,59 @@ class AITestRequest(BaseModel):
     api_key: Optional[str] = None
 
 
+class AuthRegisterRequest(BaseModel):
+    name: str
+    email: str
+    password: str
+
+
+class AuthLoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+class ShortlistSyncRequest(BaseModel):
+    items: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+def _extract_bearer_token(authorization: Optional[str]) -> Optional[str]:
+    if not authorization:
+        return None
+    parts = authorization.strip().split(" ", 1)
+    if len(parts) == 2 and parts[0].lower() == "bearer":
+        return parts[1].strip()
+    return None
+
+
+def _require_auth_user(authorization: Optional[str]) -> Dict[str, Any]:
+    token = _extract_bearer_token(authorization)
+    user = auth_store.verify_token(token)
+    if not user:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    return user
+
+
+def _resolve_owner_ids(authorization: Optional[str], x_client_id: Optional[str]) -> List[Optional[str]]:
+    ids: List[Optional[str]] = []
+    token = _extract_bearer_token(authorization)
+    if token:
+        user = auth_store.verify_token(token)
+        if user:
+            ids.append(f"user:{user['id']}")
+    if x_client_id and x_client_id.strip():
+        ids.append(x_client_id.strip())
+    return ids
+
+
 def _require_admin_if_configured(x_admin_token: Optional[str]) -> None:
     expected = os.getenv("APP_ADMIN_TOKEN", "").strip()
     if expected and not secrets.compare_digest(x_admin_token or "", expected):
         raise HTTPException(status_code=403, detail="Invalid or missing X-Admin-Token")
 
 
-def _check_job_access(job: Dict[str, Any], client_id: Optional[str]) -> None:
+def _check_job_access(job: Dict[str, Any], owner_ids: List[Optional[str]]) -> None:
     owner_id = job.get("owner_id")
-    if owner_id and owner_id != client_id:
+    if owner_id and owner_id not in owner_ids:
         raise HTTPException(status_code=403, detail="Access denied for this job")
 
 
@@ -411,6 +457,53 @@ async def get_cached_listings(location: str = Query(default="Pune, Maharashtra")
     return {"hit": True, **entry}
 
 
+@app.post("/auth/register")
+async def auth_register(payload: AuthRegisterRequest):
+    result, err = auth_store.register_user(payload.name, payload.email, payload.password)
+    if err:
+        code = 409 if "already exists" in err else 400
+        raise HTTPException(status_code=code, detail=err)
+    return result
+
+
+@app.post("/auth/login")
+async def auth_login(payload: AuthLoginRequest):
+    result = auth_store.login_user(payload.email, payload.password)
+    if not result:
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+    return result
+
+
+@app.get("/auth/me")
+async def auth_me(authorization: Optional[str] = Header(default=None)):
+    return {"user": _require_auth_user(authorization)}
+
+
+@app.post("/auth/logout")
+async def auth_logout(authorization: Optional[str] = Header(default=None)):
+    token = _extract_bearer_token(authorization)
+    auth_store.revoke_token(token)
+    return {"ok": True}
+
+
+@app.get("/shortlist")
+async def get_shortlist(authorization: Optional[str] = Header(default=None)):
+    user = _require_auth_user(authorization)
+    return {"items": auth_store.get_shortlist(user["id"])}
+
+
+@app.put("/shortlist")
+async def put_shortlist(payload: ShortlistSyncRequest, authorization: Optional[str] = Header(default=None)):
+    user = _require_auth_user(authorization)
+    return {"items": auth_store.replace_shortlist(user["id"], payload.items)}
+
+
+@app.post("/shortlist/merge")
+async def merge_shortlist(payload: ShortlistSyncRequest, authorization: Optional[str] = Header(default=None)):
+    user = _require_auth_user(authorization)
+    return {"items": auth_store.merge_shortlist(user["id"], payload.items)}
+
+
 @app.get("/health")
 async def health():
     load_dotenv(ENV_PATH, override=False)
@@ -421,6 +514,7 @@ async def health():
         "status": "ok",
         "active_provider": os.getenv("AI_PROVIDER", "auto"),
         "configured_providers": configured,
+        "auth_backend": auth_store.backend_name,
     }
 
 
@@ -501,16 +595,20 @@ async def test_ai_key(
 async def start_search(
     request: SearchRequest,
     background_tasks: BackgroundTasks,
+    authorization: Optional[str] = Header(default=None),
     x_client_id: Optional[str] = Header(default=None),
     x_admin_token: Optional[str] = Header(default=None),
 ):
     if not request.api_key and request.ai_provider != "heuristic":
         _require_admin_if_configured(x_admin_token)
 
+    owner_ids = _resolve_owner_ids(authorization, x_client_id)
+    primary_owner = owner_ids[0] if owner_ids else None
+
     job_id = str(uuid.uuid4())
     jobs[job_id] = {
         "id": job_id,
-        "owner_id": x_client_id.strip() if x_client_id else None,
+        "owner_id": primary_owner,
         "status": "pending",
         "progress_pct": 5,
         "created_at": datetime.now(timezone.utc).isoformat(),
@@ -534,17 +632,26 @@ async def start_search(
 
 
 @app.get("/status/{job_id}")
-async def get_status(job_id: str, x_client_id: Optional[str] = Header(default=None)):
+async def get_status(
+    job_id: str,
+    authorization: Optional[str] = Header(default=None),
+    x_client_id: Optional[str] = Header(default=None),
+):
     if job_id not in jobs:
         raise HTTPException(status_code=404, detail="Job not found")
-    _check_job_access(jobs[job_id], x_client_id)
+    _check_job_access(jobs[job_id], _resolve_owner_ids(authorization, x_client_id))
     return {k: v for k, v in jobs[job_id].items() if k != "owner_id"}
 
 
 @app.get("/jobs")
-async def list_jobs(x_client_id: Optional[str] = Header(default=None)):
+async def list_jobs(
+    authorization: Optional[str] = Header(default=None),
+    x_client_id: Optional[str] = Header(default=None),
+):
+    owner_ids = set(_resolve_owner_ids(authorization, x_client_id))
+    owner_ids.add(None)
     ordered = sorted(jobs.values(), key=lambda j: j.get("created_at", ""), reverse=True)
-    visible = [j for j in ordered if j.get("owner_id") in (None, x_client_id)][:MAX_RETAINED_TERMINAL_JOBS]
+    visible = [j for j in ordered if j.get("owner_id") in owner_ids][:MAX_RETAINED_TERMINAL_JOBS]
     return [
         {
             "id": j["id"],
@@ -564,11 +671,12 @@ async def download_file(
     job_id: str,
     format: str = Query(default="xlsx"),
     client_id: Optional[str] = Query(default=None),
+    authorization: Optional[str] = Header(default=None),
     x_client_id: Optional[str] = Header(default=None),
 ):
     if job_id not in jobs or jobs[job_id].get("status") != "completed":
         raise HTTPException(status_code=404, detail="File not ready")
-    _check_job_access(jobs[job_id], x_client_id or client_id)
+    _check_job_access(jobs[job_id], _resolve_owner_ids(authorization, x_client_id or client_id))
 
     ext = "csv" if format.lower() == "csv" else "xlsx"
     file_path = os.path.join(DOWNLOADS_DIR, f"{job_id}.{ext}")

@@ -115,3 +115,10 @@ export interface AIConfigResponse {
   active_provider: string;
   providers: AIProviderInfo[];
 }
+
+export interface AuthUser {
+  id: string;
+  name: string;
+  email: string;
+  created_at?: string;
+}
