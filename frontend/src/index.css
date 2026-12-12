@@ -91,55 +91,62 @@ body {
   100% { left: 100%; }
 }
 
-/* Dark theme overrides for Leaflet map popups & controls */
-.leaflet-container {
-  background: #060b16;
+/* Dark theme overrides for MapLibre GL popups & controls */
+.maplibregl-map {
+  background: #060d1d;
   font-family: inherit;
 }
 
-.leaflet-popup-content-wrapper,
-.leaflet-popup-tip {
+.maplibregl-popup-content {
   background: #0f172a !important;
   color: #e2e8f0 !important;
   border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: 0 20px 35px -10px rgba(0, 0, 0, 0.75) !important;
-}
-
-.leaflet-popup-content-wrapper {
   border-radius: 16px !important;
-  padding: 2px;
+  padding: 12px 14px !important;
+  box-shadow: 0 20px 35px -10px rgba(0, 0, 0, 0.78) !important;
 }
 
-.leaflet-popup-close-button {
+.maplibregl-popup-anchor-bottom .maplibregl-popup-tip {
+  border-top-color: #0f172a !important;
+}
+.maplibregl-popup-anchor-top .maplibregl-popup-tip {
+  border-bottom-color: #0f172a !important;
+}
+.maplibregl-popup-anchor-left .maplibregl-popup-tip {
+  border-right-color: #0f172a !important;
+}
+.maplibregl-popup-anchor-right .maplibregl-popup-tip {
+  border-left-color: #0f172a !important;
+}
+
+.maplibregl-popup-close-button {
   color: #94a3b8 !important;
-  padding: 6px 8px 0 0 !important;
+  font-size: 16px !important;
+  padding: 4px 8px !important;
 }
 
-.leaflet-control-zoom a {
+.maplibregl-ctrl-group {
   background: rgba(15, 23, 42, 0.9) !important;
-  color: #e2e8f0 !important;
-  border-color: rgba(255, 255, 255, 0.12) !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  border-radius: 12px !important;
+  overflow: hidden;
 }
 
-.leaflet-control-zoom a:hover {
-  background: rgba(30, 41, 59, 0.95) !important;
+.maplibregl-ctrl-group button {
+  background-color: transparent !important;
+  border-color: rgba(255, 255, 255, 0.08) !important;
 }
 
-.leaflet-control-attribution {
-  background: rgba(2, 6, 23, 0.7) !important;
+.maplibregl-ctrl-group button span {
+  filter: invert(1);
+}
+
+.maplibregl-ctrl-attrib {
+  background: rgba(2, 6, 23, 0.72) !important;
   color: #64748b !important;
   font-size: 10px !important;
 }
 
-.leaflet-control-attribution a {
+.maplibregl-ctrl-attrib a {
   color: #94a3b8 !important;
-}
-
-.price-pill-marker {
-  background: transparent;
-  border: none;
-}
-
-.leaflet-dark-tiles .leaflet-tile-pane {
-  filter: invert(93%) hue-rotate(180deg) brightness(92%) contrast(92%) saturate(85%);
 }

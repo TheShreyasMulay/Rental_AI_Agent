@@ -228,6 +228,112 @@ def _lookup_seed(query: str) -> Optional[Tuple[float, float, str]]:
     return None
 
 
+# Curated major Transit, IT Park, Hospital & School POIs for instant nearby-distance calculation
+POI_CATALOG: List[Dict[str, Any]] = [
+    # Pune Metro & Rail
+    {"category": "Metro", "name": "Hinjewadi Phase 1 Metro", "lat": 18.5919, "lng": 73.7385},
+    {"category": "Metro", "name": "Balewadi Phata Metro", "lat": 18.5734, "lng": 73.7779},
+    {"category": "Metro", "name": "Wakad Chowk Metro", "lat": 18.5992, "lng": 73.7623},
+    {"category": "Metro", "name": "Shivajinagar Metro", "lat": 18.5324, "lng": 73.8482},
+    {"category": "Metro", "name": "Vanaz Metro", "lat": 18.5084, "lng": 73.8065},
+    {"category": "Metro", "name": "Garware College Metro", "lat": 18.5142, "lng": 73.8371},
+    {"category": "Metro", "name": "Ruby Hall Metro", "lat": 18.5328, "lng": 73.8766},
+    {"category": "Metro", "name": "Ramwadi Metro", "lat": 18.5554, "lng": 73.9136},
+    {"category": "Metro", "name": "PCMC Metro", "lat": 18.6279, "lng": 73.8012},
+    # Pune IT Parks & Business Hubs
+    {"category": "IT Park", "name": "Hinjewadi Infotech Park", "lat": 18.5913, "lng": 73.7389},
+    {"category": "IT Park", "name": "Balewadi High Street", "lat": 18.5738, "lng": 73.7760},
+    {"category": "IT Park", "name": "EON IT Park Kharadi", "lat": 18.5517, "lng": 73.9516},
+    {"category": "IT Park", "name": "Magarpatta Cybercity", "lat": 18.5158, "lng": 73.9272},
+    {"category": "IT Park", "name": "Panchshil Tech Park Yerwada", "lat": 18.5529, "lng": 73.8902},
+    # Pune Hospitals
+    {"category": "Hospital", "name": "Jupiter Hospital Baner", "lat": 18.5625, "lng": 73.7772},
+    {"category": "Hospital", "name": "Ruby Hall Clinic Hinjewadi", "lat": 18.5915, "lng": 73.7438},
+    {"category": "Hospital", "name": "Sahyadri Hospital Kothrud", "lat": 18.5072, "lng": 73.8126},
+    {"category": "Hospital", "name": "Manipal Hospital Kharadi", "lat": 18.5511, "lng": 73.9410},
+    {"category": "Hospital", "name": "Aditya Birla Hospital Chinchwad", "lat": 18.6248, "lng": 73.7768},
+    # Pune Schools & Universities
+    {"category": "School", "name": "Vibgyor High Balewadi", "lat": 18.5761, "lng": 73.7745},
+    {"category": "School", "name": "Symbiosis Infotech Campus", "lat": 18.5947, "lng": 73.7368},
+    {"category": "School", "name": "MIT-WPU Kothrud", "lat": 18.5177, "lng": 73.8152},
+    {"category": "School", "name": "Bishop's School Kalyani Nagar", "lat": 18.5488, "lng": 73.9045},
+    # Mumbai / Bengaluru / Hyderabad / NY quick POIs
+    {"category": "Metro", "name": "Andheri Metro Station", "lat": 19.1197, "lng": 72.8464},
+    {"category": "IT Park", "name": "BKC Business District", "lat": 19.0653, "lng": 72.8682},
+    {"category": "Metro", "name": "Indiranagar Metro", "lat": 12.9783, "lng": 77.6408},
+    {"category": "IT Park", "name": "ITPL Whitefield", "lat": 12.9850, "lng": 77.7366},
+    {"category": "Metro", "name": "HITEC City Metro", "lat": 17.4488, "lng": 78.3832},
+    {"category": "IT Park", "name": "Mindspace Madhapur", "lat": 17.4416, "lng": 78.3812},
+    {"category": "Metro", "name": "Times Square Subway", "lat": 40.7580, "lng": -73.9855},
+    {"category": "Metro", "name": "King's Cross Underground", "lat": 51.5308, "lng": -0.1238},
+]
+
+# Pre-seeded society coordinates for instant 0ms building-level placement
+SEED_SOCIETIES: Dict[str, Tuple[float, float]] = {
+    "life republic": (18.6095, 73.7198),
+    "kolte patil life republic": (18.6095, 73.7198),
+    "blue ridge": (18.5798, 73.7395),
+    "megapolis": (18.5754, 73.6881),
+    "joyville": (18.6001, 73.7267),
+    "shapoorji pallonji joyville": (18.6001, 73.7267),
+    "godrej park ridge": (18.5042, 73.9729),
+    "amanora": (18.5186, 73.9389),
+    "magarpatta": (18.5158, 73.9272),
+    "gera": (18.5542, 73.9488),
+    "blue pearl": (18.5478, 73.7532),
+    "yashone": (18.5982, 73.7346),
+    "gk atlanta": (18.5974, 73.7568),
+    "pethkar siyona": (18.6304, 73.7376),
+    "rahul downtown": (18.6331, 73.7314),
+    "kalpataru jade": (18.5568, 73.7764),
+    "aditya breeze park": (18.5739, 73.7755),
+    "mahindra tathawade": (18.6224, 73.7495),
+}
+
+
+def compute_nearby_pois(lat: float, lng: float, max_km: float = 20.0) -> List[Dict[str, Any]]:
+    """Return the closest POI per category (Metro, IT Park, Hospital, School) within max_km."""
+    best_by_cat: Dict[str, Dict[str, Any]] = {}
+    for poi in POI_CATALOG:
+        dist = haversine_km(lat, lng, poi["lat"], poi["lng"])
+        if dist > max_km:
+            continue
+        cat = poi["category"]
+        if cat not in best_by_cat or dist < best_by_cat[cat]["distance_km"]:
+            best_by_cat[cat] = {"category": cat, "name": poi["name"], "distance_km": dist}
+    return sorted(best_by_cat.values(), key=lambda x: x["distance_km"])
+
+
+async def _query_photon(query: str) -> Optional[Tuple[float, float]]:
+    """Fast keyless OSM Photon geocoder for building/society-level coordinates."""
+    try:
+        async with httpx.AsyncClient(timeout=3.5) as client:
+            resp = await client.get(
+                "https://photon.komoot.io/api/",
+                params={"q": query, "limit": 1},
+                headers=NOMINATIM_HEADERS,
+            )
+        if resp.status_code == 200:
+            feats = resp.json().get("features") or []
+            if feats:
+                coords = feats[0].get("geometry", {}).get("coordinates")
+                if isinstance(coords, list) and len(coords) >= 2:
+                    return round(float(coords[1]), 6), round(float(coords[0]), 6)
+    except Exception:
+        pass
+    return None
+
+
+def _lookup_seed_society(text: str) -> Optional[Tuple[float, float]]:
+    low = _normalize_place_key(text)
+    if not low:
+        return None
+    for key in sorted(SEED_SOCIETIES, key=len, reverse=True):
+        if key in low:
+            return SEED_SOCIETIES[key]
+    return None
+
+
 async def _query_nominatim(endpoint: str, params: Dict[str, Any]) -> Any:
     global _last_nominatim_call
     async with _nominatim_lock:
@@ -353,16 +459,27 @@ async def enrich_listings_coordinates(
     center_lng: Optional[float],
     fallback_location: str,
 ) -> List[Dict]:
-    """Attach lat/lng, coord_precision, and distance_km to each listing using seeds + cached Nominatim."""
-    # Gather unique locality keys that aren't already resolved
+    """Attach exact/society/neighborhood lat/lng, distance_km, and nearby POIs to each listing."""
+    # Gather unique society + locality queries not yet cached
+    society_queries: List[Tuple[str, str]] = []
+    seen_soc = set()
     unresolved_queries: List[str] = []
     seen_queries = set()
 
     for item in listings:
         if isinstance(item.get("lat"), (int, float)) and isinstance(item.get("lng"), (int, float)):
             continue
+        soc = (item.get("society") or "").strip()
         loc_str = (item.get("location") or fallback_location or "").strip()
         addr_str = (item.get("address") or "").strip()
+        name_str = (item.get("name") or item.get("title") or "").strip()
+
+        if soc and not _lookup_seed_society(soc) and not _lookup_seed_society(name_str):
+            soc_key = _normalize_place_key(f"{soc}, {loc_str}")
+            if soc_key not in seen_soc and f"soc:{soc_key}" not in _cache:
+                seen_soc.add(soc_key)
+                society_queries.append((soc_key, f"{soc}, {loc_str}"))
+
         if not loc_str or _lookup_seed(loc_str) or (addr_str and _lookup_seed(addr_str)):
             continue
         norm = _normalize_place_key(loc_str)
@@ -370,40 +487,66 @@ async def enrich_listings_coordinates(
             seen_queries.add(norm)
             unresolved_queries.append(loc_str)
 
-    # Cap live Nominatim lookups per job to keep searches responsive
+    # Resolve up to 6 unique societies concurrently via Photon (fast, keyless)
+    if society_queries[:6]:
+        photon_results = await asyncio.gather(
+            *[_query_photon(q) for _, q in society_queries[:6]],
+            return_exceptions=True,
+        )
+        for (soc_key, _), res in zip(society_queries[:6], photon_results):
+            if isinstance(res, tuple):
+                # Validate society hit is reasonably close to search center (<= 60 km) so bad matches are ignored
+                if center_lat is None or center_lng is None or haversine_km(center_lat, center_lng, res[0], res[1]) <= 60.0:
+                    _cache[f"soc:{soc_key}"] = res
+
+    # Cap live Nominatim locality lookups per job to keep searches responsive
     for q in unresolved_queries[:4]:
         norm = _normalize_place_key(q)
         found = await geocode_query(q, limit=1)
         if found:
             _cache[f"point:{norm}"] = (found[0]["lat"], found[0]["lng"])
-    if unresolved_queries[:4]:
+    if society_queries[:6] or unresolved_queries[:4]:
         _save_cache()
 
     enriched: List[Dict] = []
     for idx, item in enumerate(listings):
         lat = item.get("lat")
         lng = item.get("lng")
-        precision = "exact"
+        precision = item.get("coord_precision") or "exact"
 
         if not (isinstance(lat, (int, float)) and isinstance(lng, (int, float))):
-            precision = "neighborhood"
             loc_str = (item.get("location") or "").strip()
             addr_str = (item.get("address") or "").strip()
             name_str = (item.get("name") or item.get("title") or "").strip()
-            norm = _normalize_place_key(loc_str)
-            seed = (
-                (_lookup_seed(loc_str) if loc_str else None)
-                or (_lookup_seed(addr_str) if addr_str else None)
-                or (_lookup_seed(name_str) if name_str else None)
-            )
-            if seed:
-                base_lat, base_lng = seed[0], seed[1]
-            elif norm and f"point:{norm}" in _cache:
-                base_lat, base_lng = _cache[f"point:{norm}"]
+            soc_str = (item.get("society") or "").strip()
+
+            soc_seed = _lookup_seed_society(soc_str) or _lookup_seed_society(addr_str) or _lookup_seed_society(name_str)
+            soc_cache_key = f"soc:{_normalize_place_key(f'{soc_str}, {loc_str or fallback_location}')}" if soc_str else ""
+
+            if soc_seed:
+                precision = "society"
+                d_lat, d_lng = _deterministic_jitter(f"{item.get('link', '')}|{idx}", radius_deg=0.0005)
+                lat = round(soc_seed[0] + d_lat, 6)
+                lng = round(soc_seed[1] + d_lng, 6)
+            elif soc_cache_key and soc_cache_key in _cache:
+                precision = "society"
+                s_lat, s_lng = _cache[soc_cache_key]
+                d_lat, d_lng = _deterministic_jitter(f"{item.get('link', '')}|{idx}", radius_deg=0.0005)
+                lat = round(s_lat + d_lat, 6)
+                lng = round(s_lng + d_lng, 6)
             else:
-                # Only fall back to fallback_location when no specific locality was parsed,
-                # never snap an unknown far-away locality onto the search center pin.
-                if not loc_str or loc_str.lower() == (fallback_location or "").strip().lower():
+                precision = "neighborhood"
+                norm = _normalize_place_key(loc_str)
+                seed = (
+                    (_lookup_seed(loc_str) if loc_str else None)
+                    or (_lookup_seed(addr_str) if addr_str else None)
+                    or (_lookup_seed(name_str) if name_str else None)
+                )
+                if seed:
+                    base_lat, base_lng = seed[0], seed[1]
+                elif norm and f"point:{norm}" in _cache:
+                    base_lat, base_lng = _cache[f"point:{norm}"]
+                elif not loc_str or loc_str.lower() == (fallback_location or "").strip().lower():
                     fb_seed = _lookup_seed(fallback_location)
                     if fb_seed:
                         base_lat, base_lng = fb_seed[0], fb_seed[1]
@@ -414,16 +557,17 @@ async def enrich_listings_coordinates(
                 else:
                     base_lat, base_lng = None, None
 
-            if base_lat is not None and base_lng is not None:
-                d_lat, d_lng = _deterministic_jitter(f"{item.get('title', '')}|{item.get('link', '')}|{idx}")
-                lat = round(base_lat + d_lat, 6)
-                lng = round(base_lng + d_lng, 6)
+                if base_lat is not None and base_lng is not None:
+                    d_lat, d_lng = _deterministic_jitter(f"{item.get('title', '')}|{item.get('link', '')}|{idx}")
+                    lat = round(base_lat + d_lat, 6)
+                    lng = round(base_lng + d_lng, 6)
 
         item_copy = dict(item)
         if isinstance(lat, (int, float)) and isinstance(lng, (int, float)):
             item_copy["lat"] = lat
             item_copy["lng"] = lng
             item_copy["coord_precision"] = precision
+            item_copy["nearby_pois"] = compute_nearby_pois(lat, lng)
             if center_lat is not None and center_lng is not None:
                 item_copy["distance_km"] = haversine_km(center_lat, center_lng, lat, lng)
         enriched.append(item_copy)

@@ -136,13 +136,13 @@ export const FilterBar: React.FC<Props> = ({
         </span>
 
         {/* Listed By */}
-        <div className="flex rounded-xl bg-slate-950/60 p-0.5 border border-white/10 text-[11px]">
+        <div className="flex rounded-xl bg-slate-950/60 p-0.5 border border-white/10 text-[11px] shrink-0">
           {(['all', 'owner', 'agent'] as const).map((opt) => (
             <button
               key={opt}
               type="button"
               onClick={() => onChange({ ...filters, listedBy: opt })}
-              className={`px-2.5 py-1 rounded-lg capitalize font-medium transition-colors ${
+              className={`px-2.5 py-1 rounded-lg capitalize font-medium whitespace-nowrap transition-colors ${
                 filters.listedBy === opt ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'
               }`}
             >
@@ -247,7 +247,7 @@ export const FilterBar: React.FC<Props> = ({
       {availableAmenities.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/5">
           <div className="flex flex-wrap gap-1.5 items-center">
-            <span className="text-[10px] uppercase tracking-wider text-slate-500 mr-1">Amenities:</span>
+            <span className="text-[10px] uppercase tracking-wider text-slate-500 mr-1 whitespace-nowrap">Amenities:</span>
             {availableAmenities.map((am) => {
               const active = filters.amenities.includes(am);
               return (
@@ -255,7 +255,7 @@ export const FilterBar: React.FC<Props> = ({
                   key={am}
                   type="button"
                   onClick={() => toggleAmenity(am)}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors ${
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border whitespace-nowrap transition-colors ${
                     active
                       ? 'bg-purple-600/30 border-purple-400/50 text-purple-200'
                       : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-white hover:bg-white/10'
@@ -266,7 +266,7 @@ export const FilterBar: React.FC<Props> = ({
               );
             })}
           </div>
-          <span className="text-[11px] text-slate-400">
+          <span className="text-[11px] text-slate-400 whitespace-nowrap">
             Showing <strong className="text-white">{filteredCount}</strong> of {totalCount}
           </span>
         </div>

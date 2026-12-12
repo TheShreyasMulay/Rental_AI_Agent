@@ -20,9 +20,11 @@ import {
   MapPin,
   Menu,
   Navigation,
+  RefreshCw,
   Search,
   SlidersHorizontal,
   Sparkles,
+  TrainFront,
   TrendingUp,
   UserCheck,
   X,
@@ -116,24 +118,48 @@ const DEFAULT_UI_FILTERS: UIFilterState = {
 
 type ActiveTab = 'explore' | 'dashboard' | 'shortlist';
 
+const readInitialUrlParams = () => {
+  const sp = new URLSearchParams(window.location.search);
+  const tab = sp.get('tab');
+  const view = sp.get('view');
+  const sort = sp.get('sort');
+  const rad = sp.get('radius');
+  return {
+    tab: (tab === 'dashboard' || tab === 'shortlist' ? tab : 'explore') as ActiveTab,
+    view: (view === 'map' || view === 'grid' ? view : 'split') as 'split' | 'map' | 'grid',
+    location: sp.get('q') || 'Pune, Maharashtra',
+    minPrice: sp.get('min') || '10000',
+    maxPrice: sp.get('max') || '45000',
+    bhk: sp.get('bhk') || 'Any',
+    radiusKm: rad === 'all' ? null : rad && !Number.isNaN(Number(rad)) ? Number(rad) : 10,
+    sortBy: (sort === 'rent_asc' || sort === 'rent_desc' || sort === 'distance_asc'
+      ? sort
+      : 'default') as UIFilterState['sortBy'],
+  };
+};
+
 const App: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<ActiveTab>('explore');
+  const initialParams = useMemo(() => readInitialUrlParams(), []);
+
+  const [activeTab, setActiveTab] = useState<ActiveTab>(initialParams.tab);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
 
-  const [location, setLocation] = useState('Pune, Maharashtra');
-  const [minPrice, setMinPrice] = useState('10000');
-  const [maxPrice, setMaxPrice] = useState('45000');
-  const [bhk, setBhk] = useState('Any');
+  const [location, setLocation] = useState(initialParams.location);
+  const [minPrice, setMinPrice] = useState(initialParams.minPrice);
+  const [maxPrice, setMaxPrice] = useState(initialParams.maxPrice);
+  const [bhk, setBhk] = useState(initialParams.bhk);
   const [propertyType, setPropertyType] = useState('Any');
   const [furnishing, setFurnishing] = useState('Any');
-  const [selectedSources, setSelectedSources] = useState<string[]>(['magicbricks', 'squareyards']);
+  const [selectedSources, setSelectedSources] = useState<string[]>(() =>
+    isIndianCity(initialParams.location) ? ['magicbricks', 'squareyards'] : ['craigslist']
+  );
 
   // Map & Radius State
   const [mapCenter, setMapCenter] = useState<{ lat: number; lng: number }>({ lat: 18.5204, lng: 73.8567 });
-  const [radiusKm, setRadiusKm] = useState<number | null>(10);
+  const [radiusKm, setRadiusKm] = useState<number | null>(initialParams.radiusKm);
   const [areaDirty, setAreaDirty] = useState(false);
-  const [viewMode, setViewMode] = useState<'split' | 'map' | 'grid'>('split');
+  const [viewMode, setViewMode] = useState<'split' | 'map' | 'grid'>(initialParams.view);
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [selectedMapIdx, setSelectedMapIdx] = useState<number | null>(null);
   const [suggestions, setSuggestions] = useState<GeocodeResult[]>([]);
@@ -158,12 +184,16 @@ const App: React.FC = () => {
   });
 
   // Interactive Result Filters & Modals
-  const [uiFilters, setUiFilters] = useState<UIFilterState>(DEFAULT_UI_FILTERS);
+  const [uiFilters, setUiFilters] = useState<UIFilterState>({
+    ...DEFAULT_UI_FILTERS,
+    sortBy: initialParams.sortBy,
+  });
   const [selectedProperty, setSelectedProperty] = useState<Property | null>(null);
   const [showAiModal, setShowAiModal] = useState(false);
   const [showDocsModal, setShowDocsModal] = useState(false);
 
   const cardRefs = useRef<Record<number, HTMLDivElement | null>>({});
+  const locationInputRef = useRef<HTMLInputElement | null>(null);
   const suppressSuggestRef = useRef(false);
 
   const clientId = useMemo(() => getClientId(), []);
@@ -191,14 +221,34 @@ const App: React.FC = () => {
 
   const loadInitialState = async () => {
     try {
-      const [healthRes, aiRes, jobsRes] = await Promise.all([
+      const [healthRes, aiRes, jobsRes, cachedRes] = await Promise.all([
         axios.get(`${API_BASE}/health`),
         axios.get(`${API_BASE}/config/ai`),
         axios.get(`${API_BASE}/jobs`, { headers: clientHeaders }),
+        axios.get(`${API_BASE}/listings/cached`, { params: { location: initialParams.location } }),
       ]);
       setBackendOnline(healthRes.data?.status === 'ok');
       setAiConfig(aiRes.data);
       setHistory(jobsRes.data || []);
+
+      if (cachedRes.data?.hit && Array.isArray(cachedRes.data.results) && cachedRes.data.results.length > 0) {
+        setStatus({
+          id: 'cached',
+          status: 'completed',
+          is_cached: true,
+          cached_at: cachedRes.data.cached_at,
+          query: cachedRes.data.query,
+          map_center: cachedRes.data.map_center,
+          summary: cachedRes.data.summary,
+          results: cachedRes.data.results,
+          source_stats: cachedRes.data.source_stats,
+          ai_provider_used: cachedRes.data.ai_provider_used,
+          ai_model_used: cachedRes.data.ai_model_used,
+        });
+        if (cachedRes.data.map_center?.lat && cachedRes.data.map_center?.lng) {
+          setMapCenter({ lat: cachedRes.data.map_center.lat, lng: cachedRes.data.map_center.lng });
+        }
+      }
     } catch {
       setBackendOnline(false);
     }
@@ -206,6 +256,36 @@ const App: React.FC = () => {
 
   useEffect(() => {
     loadInitialState();
+  }, []);
+
+  // Sync URL query params for shareable / bookmarkable searches
+  useEffect(() => {
+    const sp = new URLSearchParams();
+    if (location) sp.set('q', location);
+    if (minPrice) sp.set('min', minPrice);
+    if (maxPrice) sp.set('max', maxPrice);
+    if (bhk !== 'Any') sp.set('bhk', bhk);
+    sp.set('radius', radiusKm === null ? 'all' : String(radiusKm));
+    if (activeTab !== 'explore') sp.set('tab', activeTab);
+    if (viewMode !== 'split') sp.set('view', viewMode);
+    if (uiFilters.sortBy !== 'default') sp.set('sort', uiFilters.sortBy);
+    const nextUrl = `${window.location.pathname}?${sp.toString()}`;
+    window.history.replaceState(null, '', nextUrl);
+  }, [location, minPrice, maxPrice, bhk, radiusKm, activeTab, viewMode, uiFilters.sortBy]);
+
+  // '/' keyboard shortcut focuses the search input
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      e.preventDefault();
+      setActiveTab('explore');
+      setMobileSearchOpen(true);
+      setTimeout(() => locationInputRef.current?.focus(), 40);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
   }, []);
 
   // Debounced location autocomplete via /geocode
@@ -822,12 +902,13 @@ const App: React.FC = () => {
                     <div className="relative group">
                       <MapPin className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500 group-hover:text-blue-400 transition-colors" />
                       <input
+                        ref={locationInputRef}
                         type="text"
                         value={location}
                         onFocus={() => setShowSuggestions(true)}
                         onBlur={() => setTimeout(() => setShowSuggestions(false), 180)}
                         onChange={(e) => setLocation(e.target.value)}
-                        placeholder="e.g. Baner, Pune or New York, NY"
+                        placeholder="Press / to search (e.g. Baner, Pune)"
                         className="w-full bg-slate-900/60 border border-white/10 rounded-2xl py-3 pl-10 pr-4 text-sm focus:outline-none focus:border-blue-500/50 focus:ring-4 focus:ring-blue-500/10 transition-all placeholder:text-slate-600"
                         required
                       />
@@ -1100,7 +1181,14 @@ const App: React.FC = () => {
                     <>
                       <div className="flex flex-wrap justify-between items-end gap-4">
                         <div className="space-y-1">
-                          <h3 className="text-xl sm:text-2xl font-bold">{filteredResults.length} Properties Found</h3>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-xl sm:text-2xl font-bold">{filteredResults.length} Properties Found</h3>
+                            {status.is_cached && (
+                              <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 font-semibold">
+                                Cached Snapshot
+                              </span>
+                            )}
+                          </div>
                           <p className="text-slate-400 text-xs sm:text-sm flex flex-wrap items-center gap-2">
                             <span>Location: {status.query?.location || location}</span>
                             {radiusKm && (
@@ -1118,6 +1206,15 @@ const App: React.FC = () => {
                         </div>
 
                         <div className="flex flex-wrap gap-2">
+                          {status.is_cached && (
+                            <button
+                              type="button"
+                              onClick={() => executeSearch(mapCenter)}
+                              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-xs sm:text-sm font-semibold transition-all"
+                            >
+                              <RefreshCw className="w-3.5 h-3.5" /> Refresh Live
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => setActiveTab('dashboard')}
@@ -1362,6 +1459,16 @@ const App: React.FC = () => {
                                         <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                                         <span className="line-clamp-1">{prop.location}</span>
                                       </div>
+
+                                      {prop.nearby_pois && prop.nearby_pois.length > 0 && (
+                                        <div className="flex items-center gap-1.5 text-[11px] text-blue-300/90 mt-1">
+                                          <TrainFront className="w-3 h-3 shrink-0" />
+                                          <span className="truncate">
+                                            Nearest {prop.nearby_pois[0].category}: {prop.nearby_pois[0].name} (
+                                            {prop.nearby_pois[0].distance_km} km)
+                                          </span>
+                                        </div>
+                                      )}
 
                                       {prop.ai_summary && (
                                         <p className="text-xs text-slate-400 line-clamp-2 mt-2">{prop.ai_summary}</p>

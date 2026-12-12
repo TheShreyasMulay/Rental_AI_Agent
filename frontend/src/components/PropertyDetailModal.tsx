@@ -6,8 +6,10 @@ import {
   Layers,
   MapPin,
   Maximize2,
+  Navigation,
   Sofa,
   Sparkles,
+  TrainFront,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -36,7 +38,7 @@ export const PropertyDetailModal: React.FC<Props> = ({ property, onClose }) => {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+      className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="property-detail-title"
@@ -95,7 +97,11 @@ export const PropertyDetailModal: React.FC<Props> = ({ property, onClose }) => {
               {typeof property.distance_km === 'number' && (
                 <p className="text-[11px] text-slate-400 mt-0.5">
                   {property.distance_km} km from search center
-                  {property.coord_precision === 'neighborhood' ? ' (approx. area)' : ''}
+                  {property.coord_precision === 'society'
+                    ? ' (Society pin)'
+                    : property.coord_precision === 'neighborhood'
+                    ? ' (Approx. area)'
+                    : ''}
                 </p>
               )}
             </div>
@@ -150,6 +156,33 @@ export const PropertyDetailModal: React.FC<Props> = ({ property, onClose }) => {
               <p className="text-sm text-slate-200 bg-purple-500/10 p-3.5 rounded-xl border border-purple-500/20">
                 {property.ai_summary}
               </p>
+            </div>
+          )}
+
+          {/* Nearby Transit & Landmarks */}
+          {property.nearby_pois && property.nearby_pois.length > 0 && (
+            <div className="space-y-2">
+              <h3 className="text-xs uppercase tracking-widest font-semibold text-blue-300 flex items-center gap-1.5">
+                <TrainFront className="w-3.5 h-3.5" /> Nearby Transit &amp; Hubs
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {property.nearby_pois.map((poi, idx) => (
+                  <div
+                    key={idx}
+                    className="px-3 py-2 rounded-xl bg-white/[0.03] border border-white/10 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <span className="text-[10px] uppercase tracking-wider text-slate-500 block">
+                        {poi.category}
+                      </span>
+                      <span className="font-medium text-slate-200 truncate block">{poi.name}</span>
+                    </div>
+                    <span className="text-blue-300 font-mono font-semibold shrink-0 flex items-center gap-1">
+                      <Navigation className="w-3 h-3" /> {poi.distance_km} km
+                    </span>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 

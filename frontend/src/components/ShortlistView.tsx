@@ -1,5 +1,14 @@
-import React from 'react';
-import { Bookmark, ExternalLink, MapPin, Trash2, ArrowRight, Building } from 'lucide-react';
+import React, { useState } from 'react';
+import {
+  ArrowRight,
+  Bookmark,
+  Building,
+  Columns2,
+  ExternalLink,
+  LayoutGrid,
+  MapPin,
+  Trash2,
+} from 'lucide-react';
 import { Property } from '../types';
 
 interface Props {
@@ -10,6 +19,16 @@ interface Props {
   onExploreMap: () => void;
 }
 
+const calcPricePerSqft = (prop: Property): string => {
+  if (!prop.rent_value || !prop.area_sqft) return '—';
+  const m = prop.area_sqft.replace(/,/g, '').match(/(\d+)/);
+  if (!m) return '—';
+  const sqft = parseInt(m[1], 10);
+  if (!sqft || sqft < 100) return '—';
+  const sym = (prop.rent || '').match(/[₹$£€]/)?.[0] || '₹';
+  return `${sym}${Math.round(prop.rent_value / sqft)}/sqft`;
+};
+
 export const ShortlistView: React.FC<Props> = ({
   items,
   onRemove,
@@ -17,6 +36,8 @@ export const ShortlistView: React.FC<Props> = ({
   onOpenDetail,
   onExploreMap,
 }) => {
+  const [compareMode, setCompareMode] = useState<'cards' | 'compare'>('cards');
+
   const exportCsv = () => {
     if (!items.length) return;
     const headers = ['Name', 'Rent', 'Location', 'Beds', 'Area', 'Furnishing', 'Listed By', 'Source', 'Link'];
@@ -39,6 +60,8 @@ export const ShortlistView: React.FC<Props> = ({
     URL.revokeObjectURL(url);
   };
 
+  const compareItems = items.slice(0, 4);
+
   return (
     <div className="space-y-6 animate-in fade-in duration-300">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 sm:p-6 rounded-3xl glass border border-white/10">
@@ -50,22 +73,42 @@ export const ShortlistView: React.FC<Props> = ({
             {items.length} Shortlisted {items.length === 1 ? 'Property' : 'Properties'}
           </h2>
           <p className="text-xs sm:text-sm text-slate-400 mt-0.5">
-            Bookmark listings from the map or cards to compare rent, area, and owner details side by side.
+            Bookmark listings from the map or cards to compare rent, area, rent/sqft, and nearby hubs side by side.
           </p>
         </div>
         {items.length > 0 && (
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex rounded-xl bg-slate-950/70 p-1 border border-white/10 text-xs">
+              <button
+                type="button"
+                onClick={() => setCompareMode('cards')}
+                className={`px-3 py-1.5 rounded-lg flex items-center gap-1.5 font-semibold whitespace-nowrap ${
+                  compareMode === 'cards' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" /> Cards
+              </button>
+              <button
+                type="button"
+                onClick={() => setCompareMode('compare')}
+                className={`px-3 py-1.5 rounded-lg flex items-center gap-1.5 font-semibold whitespace-nowrap ${
+                  compareMode === 'compare' ? 'bg-purple-600 text-white' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <Columns2 className="w-3.5 h-3.5" /> Compare ({compareItems.length})
+              </button>
+            </div>
             <button
               type="button"
               onClick={exportCsv}
-              className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold transition-colors"
+              className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold transition-colors whitespace-nowrap"
             >
-              Export Shortlist CSV
+              Export CSV
             </button>
             <button
               type="button"
               onClick={onClearAll}
-              className="px-3.5 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 text-xs font-semibold"
+              className="px-3.5 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 text-xs font-semibold whitespace-nowrap"
             >
               Clear All
             </button>
@@ -81,7 +124,7 @@ export const ShortlistView: React.FC<Props> = ({
           <div className="space-y-1">
             <h3 className="text-lg font-bold text-white">Your shortlist is empty</h3>
             <p className="text-xs sm:text-sm text-slate-400 max-w-md mx-auto">
-              Tap the bookmark icon on any rental card to save it here for quick comparison across neighborhoods.
+              Tap the bookmark icon on any rental card to save it here for side-by-side comparison.
             </p>
           </div>
           <button
@@ -91,6 +134,107 @@ export const ShortlistView: React.FC<Props> = ({
           >
             Browse Rentals on Map
           </button>
+        </div>
+      ) : compareMode === 'compare' ? (
+        <div className="rounded-3xl glass border border-white/10 overflow-x-auto">
+          <table className="w-full min-w-[640px] text-left text-xs">
+            <thead>
+              <tr className="border-b border-white/10 bg-slate-950/60">
+                <th className="p-4 text-slate-400 uppercase tracking-wider font-semibold w-40">Metric</th>
+                {compareItems.map((prop, i) => (
+                  <th key={i} className="p-4 text-white font-bold align-top min-w-[200px]">
+                    <div className="flex items-start justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onOpenDetail(prop)}
+                        className="text-left hover:text-blue-400 line-clamp-2"
+                      >
+                        {prop.name}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onRemove(prop)}
+                        aria-label="Remove from shortlist"
+                        className="p-1 rounded-lg hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-white/5">
+              <tr>
+                <td className="p-3.5 text-slate-400 font-semibold">Monthly Rent</td>
+                {compareItems.map((p, i) => (
+                  <td key={i} className="p-3.5 text-base font-extrabold text-emerald-300">{p.rent}</td>
+                ))}
+              </tr>
+              <tr>
+                <td className="p-3.5 text-slate-400 font-semibold">Est. Rate / SqFt</td>
+                {compareItems.map((p, i) => (
+                  <td key={i} className="p-3.5 font-mono text-slate-200">{calcPricePerSqft(p)}</td>
+                ))}
+              </tr>
+              <tr>
+                <td className="p-3.5 text-slate-400 font-semibold">Location</td>
+                {compareItems.map((p, i) => (
+                  <td key={i} className="p-3.5 text-slate-200">{p.location}</td>
+                ))}
+              </tr>
+              <tr>
+                <td className="p-3.5 text-slate-400 font-semibold">Distance from Pin</td>
+                {compareItems.map((p, i) => (
+                  <td key={i} className="p-3.5 text-blue-300 font-mono">
+                    {typeof p.distance_km === 'number' ? `${p.distance_km} km` : '—'}
+                  </td>
+                ))}
+              </tr>
+              <tr>
+                <td className="p-3.5 text-slate-400 font-semibold">Beds / Baths</td>
+                {compareItems.map((p, i) => (
+                  <td key={i} className="p-3.5 text-slate-200">{p.beds || 'N/A'} BHK / {p.baths || 'N/A'} Bath</td>
+                ))}
+              </tr>
+              <tr>
+                <td className="p-3.5 text-slate-400 font-semibold">Area</td>
+                {compareItems.map((p, i) => (
+                  <td key={i} className="p-3.5 text-slate-200">{p.area_sqft || 'N/A'}</td>
+                ))}
+              </tr>
+              <tr>
+                <td className="p-3.5 text-slate-400 font-semibold">Furnishing</td>
+                {compareItems.map((p, i) => (
+                  <td key={i} className="p-3.5 text-slate-200">{p.furnishing || 'N/A'}</td>
+                ))}
+              </tr>
+              <tr>
+                <td className="p-3.5 text-slate-400 font-semibold">Listed By</td>
+                {compareItems.map((p, i) => (
+                  <td key={i} className="p-3.5 text-emerald-300 font-semibold">{p.listed_by || 'N/A'}</td>
+                ))}
+              </tr>
+              <tr>
+                <td className="p-3.5 text-slate-400 font-semibold">Nearest Hub</td>
+                {compareItems.map((p, i) => (
+                  <td key={i} className="p-3.5 text-slate-300">
+                    {p.nearby_pois?.[0]
+                      ? `${p.nearby_pois[0].name} (${p.nearby_pois[0].distance_km} km)`
+                      : '—'}
+                  </td>
+                ))}
+              </tr>
+              <tr>
+                <td className="p-3.5 text-slate-400 font-semibold">Amenities</td>
+                {compareItems.map((p, i) => (
+                  <td key={i} className="p-3.5 text-slate-300">
+                    {(p.amenities || []).slice(0, 4).join(', ') || '—'}
+                  </td>
+                ))}
+              </tr>
+            </tbody>
+          </table>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">

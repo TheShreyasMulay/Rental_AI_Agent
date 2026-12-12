@@ -197,6 +197,8 @@ def _heuristic_enrich(raw_item: Dict) -> Dict:
         "lng": raw_item.get("lng"),
         "coord_precision": raw_item.get("coord_precision"),
         "distance_km": raw_item.get("distance_km"),
+        "society": raw_item.get("society", ""),
+        "nearby_pois": raw_item.get("nearby_pois", []),
     }
 
 

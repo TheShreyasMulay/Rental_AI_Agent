@@ -34,6 +34,7 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ENV_PATH = os.path.join(BASE_DIR, ".env")
 DOWNLOADS_DIR = os.path.join(BASE_DIR, "downloads")
 HISTORY_PATH = os.path.join(DOWNLOADS_DIR, "jobs_history.json")
+CITY_CACHE_PATH = os.path.join(DOWNLOADS_DIR, "city_cache.json")
 MAX_RETAINED_TERMINAL_JOBS = 15
 
 load_dotenv(ENV_PATH, override=False)
@@ -49,6 +50,53 @@ app.add_middleware(
 )
 
 jobs: Dict[str, Dict[str, Any]] = {}
+city_cache: Dict[str, Dict[str, Any]] = {}
+
+
+def _city_cache_key(location: str) -> str:
+    return location.strip().lower()
+
+
+def _load_city_cache() -> None:
+    if os.path.exists(CITY_CACHE_PATH):
+        try:
+            with open(CITY_CACHE_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                city_cache.update(data)
+        except Exception:
+            pass
+
+
+def _save_city_cache_entry(location: str, job_record: Dict[str, Any]) -> None:
+    try:
+        key = _city_cache_key(location)
+        city_cache[key] = {
+            "cached_at": datetime.now(timezone.utc).isoformat(),
+            "query": job_record.get("query", {}),
+            "map_center": job_record.get("map_center"),
+            "summary": job_record.get("summary"),
+            "results": job_record.get("results", []),
+            "source_stats": job_record.get("source_stats", {}),
+            "ai_provider_used": job_record.get("ai_provider_used", "heuristic"),
+            "ai_model_used": job_record.get("ai_model_used", "built-in"),
+        }
+        # Also store city-level fallback key (e.g. 'pune') if query was 'baner, pune'
+        city_only = location.split(",")[-1].strip().lower() if "," in location else ""
+        if city_only and city_only not in city_cache:
+            city_cache[city_only] = city_cache[key]
+        if len(city_cache) > 12:
+            keys = sorted(city_cache.keys(), key=lambda k: city_cache[k].get("cached_at", ""), reverse=True)[:12]
+            trimmed = {k: city_cache[k] for k in keys}
+            city_cache.clear()
+            city_cache.update(trimmed)
+        with open(CITY_CACHE_PATH, "w", encoding="utf-8") as f:
+            json.dump(city_cache, f, ensure_ascii=False)
+    except Exception:
+        pass
+
+
+_load_city_cache()
 
 
 def _is_terminal(status: Optional[str]) -> bool:
@@ -324,6 +372,8 @@ async def run_property_agent(job_id: str, request: SearchRequest) -> None:
             jobs[job_id]["csv_url"] = f"/download/{job_id}?format=csv"
         _append_log(job_id, "Completed! Reports ready for download.")
         _save_history()
+        if structured_data:
+            _save_city_cache_entry(request.location, jobs[job_id])
 
     except Exception as e:
         print(f"[Job {job_id}] Failed: {e}")
@@ -343,6 +393,22 @@ async def geocode_location(q: str = Query(..., min_length=2), limit: int = Query
 @app.get("/reverse-geocode")
 async def reverse_geocode_location(lat: float = Query(..., ge=-90, le=90), lng: float = Query(..., ge=-180, le=180)):
     return await reverse_geocode(lat, lng)
+
+
+@app.get("/listings/cached")
+async def get_cached_listings(location: str = Query(default="Pune, Maharashtra")):
+    """Return latest cached snapshot for instant first-paint UI before a live refresh."""
+    key = _city_cache_key(location)
+    entry = city_cache.get(key)
+    if not entry:
+        city_part = location.split(",")[0].strip().lower()
+        for k, v in city_cache.items():
+            if city_part and city_part in k:
+                entry = v
+                break
+    if not entry:
+        return {"hit": False, "results": []}
+    return {"hit": True, **entry}
 
 
 @app.get("/health")
