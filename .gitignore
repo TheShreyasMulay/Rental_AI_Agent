@@ -8,6 +8,10 @@ downloads/*.xlsx
 downloads/*.csv
 downloads/jobs_history.json
 downloads/geocode_cache.json
+downloads/city_cache.json
+downloads/*.db
+downloads/*.db-*
+downloads/.auth_secret
 results/
 test_results/
 debug_*.png

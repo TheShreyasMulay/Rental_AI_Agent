@@ -359,6 +359,7 @@ def _parse_magicbricks_cards(html: str, city_display: str, locality_hint: Option
                     "rent_value": rent_val,
                     "location": extracted_loc,
                     "address": address,
+                    "society": society,
                     "beds": beds,
                     "baths": baths,
                     "area_sqft": area_sqft,

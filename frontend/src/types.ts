@@ -1,9 +1,16 @@
+export interface NearbyPOI {
+  category: string;
+  name: string;
+  distance_km: number;
+}
+
 export interface Property {
   name: string;
   rent: string;
   rent_value?: number | null;
   location: string;
   address: string;
+  society?: string;
   beds: string;
   baths: string;
   area_sqft?: string;
@@ -17,8 +24,9 @@ export interface Property {
   ai_summary?: string;
   lat?: number | null;
   lng?: number | null;
-  coord_precision?: 'exact' | 'neighborhood';
+  coord_precision?: 'exact' | 'society' | 'neighborhood';
   distance_km?: number | null;
+  nearby_pois?: NearbyPOI[];
 }
 
 export interface MapCenter {
@@ -50,6 +58,8 @@ export interface JobStatus {
   status: 'pending' | 'scraping' | 'processing_ai' | 'generating_excel' | 'completed' | 'failed';
   progress_pct?: number;
   created_at?: string;
+  is_cached?: boolean;
+  cached_at?: string;
   map_center?: MapCenter;
   query?: {
     location?: string;
@@ -104,4 +114,11 @@ export interface AIProviderInfo {
 export interface AIConfigResponse {
   active_provider: string;
   providers: AIProviderInfo[];
+}
+
+export interface AuthUser {
+  id: string;
+  name: string;
+  email: string;
+  created_at?: string;
 }

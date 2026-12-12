@@ -1,0 +1,16 @@
+Normalize and enrich these rental property listings. Return ONLY a valid JSON array with one object per listing in the exact same order, each containing these exact keys:
+- "idx": integer matching input idx
+- "name": concise, clean property title
+- "rent": clean rent string with currency symbol (e.g. "₹25,000/mo" or "$2,100/mo")
+- "location": clean neighborhood and city (e.g. "Hinjewadi, Pune")
+- "address": society/building + neighborhood if present, else clean location
+- "beds": bedroom/BHK number as string (e.g. "2") or "N/A"
+- "baths": bathroom count as string (e.g. "2") or "N/A"
+- "area_sqft": area string (e.g. "897 sqft") or "N/A"
+- "furnishing": one of "Furnished", "Semi-Furnished", "Unfurnished", or "N/A"
+- "amenities": JSON array of 2-6 concise amenity strings
+- "listed_by": "By Owner" or "By Agent" or "N/A"
+- "ai_summary": crisp 1-sentence highlight (max 18 words) summarizing key value
+
+Listings:
+{listings_json}

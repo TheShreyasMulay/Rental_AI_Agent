@@ -12,11 +12,17 @@ import httpx
 import openpyxl
 import pandas as pd
 
-from backend.ai_processor import AIProcessor, _heuristic_enrich, mask_key
-from backend.excel_generator import ExcelGenerator
-from backend.geocoder import enrich_listings_coordinates, geocode_query, haversine_km
+from backend.agents.listing_ai_agent import AIProcessor, _heuristic_enrich
 from backend.main import _compute_summary, _load_history, app, jobs
-from backend.scraper import (
+from backend.prompts import (
+    get_healthcheck_prompt,
+    get_system_json_prompt,
+    render_listing_normalization_prompt,
+)
+from backend.providers import mask_key
+from backend.services.excel_generator import ExcelGenerator
+from backend.services.geocoder import compute_nearby_pois, enrich_listings_coordinates, geocode_query, haversine_km
+from backend.services.scraper import (
     PropertyScraper,
     _extract_rent_from_post_text,
     _parse_magicbricks_cards,
@@ -180,20 +186,27 @@ class TestAIAndExcel(unittest.TestCase):
             self.assertAlmostEqual(geo[0]["lat"], 18.5590, places=2)
 
             items = [
-                {"title": "2 BHK Flat", "price": "₹25,000/mo", "location": "Baner, Pune"},
+                {"title": "2 BHK Flat", "price": "₹25,000/mo", "location": "Baner, Pune", "society": "Kalpataru Jade"},
                 {"title": "3 BHK Flat", "price": "₹38,000/mo", "location": "Kharadi, Pune"},
                 {"title": "2 BHK Salunke", "price": "₹33,000/mo", "location": "Salunke Vihar Road, Pune"},
                 {"title": "Unknown Far Place", "price": "₹12,000/mo", "location": "NonexistentRemoteVillageXYZ"},
             ]
             enriched = await enrich_listings_coordinates(items, 18.5590, 73.7868, "Baner, Pune")
             self.assertEqual(len(enriched), 4)
+            self.assertEqual(enriched[0].get("coord_precision"), "society")
+            self.assertTrue(len(enriched[0].get("nearby_pois", [])) >= 3)
             self.assertIsNotNone(enriched[0].get("lat"))
             self.assertIsNotNone(enriched[0].get("distance_km"))
-            self.assertLess(enriched[0]["distance_km"], 1.0)
+            self.assertLess(enriched[0]["distance_km"], 2.0)
             self.assertGreater(enriched[1]["distance_km"], 12.0)
             self.assertGreater(enriched[2]["distance_km"], 12.0)
             self.assertIsNone(enriched[3].get("lat"))
             self.assertIsNone(enriched[3].get("distance_km"))
+
+            pois = compute_nearby_pois(18.5590, 73.7868)
+            cats = {p["category"] for p in pois}
+            self.assertIn("Metro", cats)
+            self.assertIn("Hospital", cats)
 
             ai_enriched = _heuristic_enrich(enriched[0])
             self.assertEqual(ai_enriched["lat"], enriched[0]["lat"])
@@ -221,6 +234,10 @@ class TestFastAPIEndpoints(unittest.TestCase):
                 self.assertEqual(geo_res.status_code, 200)
                 self.assertTrue(len(geo_res.json()["results"]) >= 1)
 
+                cached_res = await client.get("/listings/cached", params={"location": "UnknownTestCityXYZ"})
+                self.assertEqual(cached_res.status_code, 200)
+                self.assertFalse(cached_res.json()["hit"])
+
                 jobs["scoped-job"] = {
                     "id": "scoped-job",
                     "owner_id": "owner-a",
@@ -238,6 +255,116 @@ class TestFastAPIEndpoints(unittest.TestCase):
                     self.assertFalse(any(j["id"] == "scoped-job" for j in list_b.json()))
                 finally:
                     jobs.pop("scoped-job", None)
+
+        asyncio.run(_check())
+
+    def test_prompts_loaded_externally(self):
+        self.assertEqual(get_healthcheck_prompt(), "Reply with OK")
+        self.assertIn("JSON", get_system_json_prompt())
+        rendered = render_listing_normalization_prompt([{"idx": 0, "title": "2 BHK Baner"}])
+        self.assertIn("Normalize and enrich these rental property listings", rendered)
+        self.assertIn("2 BHK Baner", rendered)
+
+    def test_auth_flow_and_shortlist_sync(self):
+        import httpx
+        import backend.core.security as security_mod
+        import backend.main as main_mod
+        from backend.services.auth_store import AuthStore
+
+        async def _check():
+            with tempfile.TemporaryDirectory() as tmp:
+                # Verify PostgreSQL DSN normalization & placeholder translation
+                from unittest.mock import MagicMock, patch
+                import psycopg
+
+                fake_cursor = MagicMock()
+                fake_cursor.fetchone.return_value = None
+                fake_cursor.fetchall.return_value = []
+                fake_conn = MagicMock()
+                fake_conn.cursor.return_value = fake_cursor
+                with patch.object(psycopg, "connect", return_value=fake_conn) as mock_pg:
+                    pg_store = AuthStore(
+                        os.path.join(tmp, "fallback.db"),
+                        database_url="postgres://user:pass@localhost:5432/rentals",
+                    )
+                    self.assertEqual(pg_store.backend_name, "postgres")
+                    self.assertEqual(pg_store.database_url, "postgresql://user:pass@localhost:5432/rentals")
+                    self.assertEqual(pg_store._format_sql("SELECT * FROM users WHERE email = ?"), "SELECT * FROM users WHERE email = %s")
+                    self.assertTrue(mock_pg.called)
+
+                orig_store = security_mod.auth_store
+                security_mod.auth_store = AuthStore(os.path.join(tmp, "test_auth.db"))
+                try:
+                    transport = httpx.ASGITransport(app=main_mod.app)
+                    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                        bad_pw = await client.post(
+                            "/auth/register",
+                            json={"name": "A", "email": "invalid", "password": "123"},
+                        )
+                        self.assertEqual(bad_pw.status_code, 400)
+
+                        reg = await client.post(
+                            "/auth/register",
+                            json={"name": "Shreyas", "email": "shreyas@example.com", "password": "secret123"},
+                        )
+                        self.assertEqual(reg.status_code, 200)
+                        token = reg.json()["token"]
+                        self.assertEqual(reg.json()["user"]["email"], "shreyas@example.com")
+
+                        dup = await client.post(
+                            "/auth/register",
+                            json={"name": "Shreyas 2", "email": "shreyas@example.com", "password": "secret123"},
+                        )
+                        self.assertEqual(dup.status_code, 409)
+
+                        bad_login = await client.post(
+                            "/auth/login",
+                            json={"email": "shreyas@example.com", "password": "wrongpassword"},
+                        )
+                        self.assertEqual(bad_login.status_code, 401)
+
+                        login = await client.post(
+                            "/auth/login",
+                            json={"email": "SHREYAS@example.com", "password": "secret123"},
+                        )
+                        self.assertEqual(login.status_code, 200)
+                        login_token = login.json()["token"]
+
+                        me = await client.get("/auth/me", headers={"Authorization": f"Bearer {login_token}"})
+                        self.assertEqual(me.status_code, 200)
+                        self.assertEqual(me.json()["user"]["name"], "Shreyas")
+
+                        unauth_sl = await client.get("/shortlist")
+                        self.assertEqual(unauth_sl.status_code, 401)
+
+                        sample_a = {"name": "2 BHK Baner", "rent": "₹30,000", "link": "https://example.com/1"}
+                        sample_b = {"name": "3 BHK Wakad", "rent": "₹38,000", "link": "https://example.com/2"}
+                        put_res = await client.put(
+                            "/shortlist",
+                            json={"items": [sample_a]},
+                            headers={"Authorization": f"Bearer {login_token}"},
+                        )
+                        self.assertEqual(put_res.status_code, 200)
+                        self.assertEqual(len(put_res.json()["items"]), 1)
+
+                        merge_res = await client.post(
+                            "/shortlist/merge",
+                            json={"items": [sample_a, sample_b]},
+                            headers={"Authorization": f"Bearer {login_token}"},
+                        )
+                        self.assertEqual(merge_res.status_code, 200)
+                        self.assertEqual(len(merge_res.json()["items"]), 2)
+
+                        out = await client.post("/auth/logout", headers={"Authorization": f"Bearer {login_token}"})
+                        self.assertEqual(out.status_code, 200)
+
+                        me_after = await client.get("/auth/me", headers={"Authorization": f"Bearer {login_token}"})
+                        self.assertEqual(me_after.status_code, 401)
+                        # Earlier registration token remains valid until logged out
+                        me_other = await client.get("/auth/me", headers={"Authorization": f"Bearer {token}"})
+                        self.assertEqual(me_other.status_code, 200)
+                finally:
+                    security_mod.auth_store = orig_store
 
         asyncio.run(_check())
 
