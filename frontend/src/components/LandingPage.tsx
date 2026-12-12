@@ -105,37 +105,37 @@ export const LandingPage: React.FC<Props> = ({
           {/* Desktop Navigation Anchors */}
           <nav
             aria-label="Landing Navigation"
-            className="hidden md:flex items-center gap-4 lg:gap-8 text-xs font-semibold text-slate-600 dark:text-slate-300"
+            className="hidden md:flex items-center gap-2.5 lg:gap-6 text-sm lg:text-[15px] font-semibold text-slate-700 dark:text-slate-200"
           >
             <a
               href="#features"
-              className="px-2.5 py-1.5 rounded-lg hover:bg-slate-200/70 dark:hover:bg-white/5 hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap"
+              className="px-3 py-1.5 rounded-lg hover:bg-sky-100/80 dark:hover:bg-white/5 hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap"
             >
               Features
             </a>
             <a
               href="#workflow"
-              className="px-2.5 py-1.5 rounded-lg hover:bg-slate-200/70 dark:hover:bg-white/5 hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap"
+              className="px-3 py-1.5 rounded-lg hover:bg-sky-100/80 dark:hover:bg-white/5 hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap"
             >
               How It Works
             </a>
             <a
               href="#coverage"
-              className="px-2.5 py-1.5 rounded-lg hover:bg-slate-200/70 dark:hover:bg-white/5 hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap"
+              className="px-3 py-1.5 rounded-lg hover:bg-sky-100/80 dark:hover:bg-white/5 hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap"
             >
               Cities &amp; AI
             </a>
             <button
               type="button"
               onClick={() => onOpenPage('pricing')}
-              className="px-2.5 py-1.5 rounded-lg hover:bg-slate-200/70 dark:hover:bg-white/5 hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap"
+              className="px-3 py-1.5 rounded-lg hover:bg-sky-100/80 dark:hover:bg-white/5 hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap"
             >
               Pricing
             </button>
             <button
               type="button"
               onClick={onOpenDocs}
-              className="px-2.5 py-1.5 rounded-lg hover:bg-slate-200/70 dark:hover:bg-white/5 hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap"
+              className="px-3 py-1.5 rounded-lg hover:bg-sky-100/80 dark:hover:bg-white/5 hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap"
             >
               Docs
             </button>
