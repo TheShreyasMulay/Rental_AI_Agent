@@ -11,11 +11,14 @@ from backend.services.job_service import (  # noqa: F401 - re-exported for entry
     jobs,
 )
 
+cors_env = os.getenv("CORS_ORIGINS", "*").strip()
+allowed_origins = [o.strip() for o in cors_env.split(",") if o.strip()] or ["*"]
+
 app = FastAPI(title="Rental Property Agent API", version="2.0.0")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=allowed_origins,
     allow_methods=["*"],
     allow_headers=["*"],
 )

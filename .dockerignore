@@ -1,0 +1,12 @@
+.git
+.venv
+.env
+frontend
+node_modules
+__pycache__
+*.pyc
+downloads/*
+results
+test_results
+tests
+.vscode

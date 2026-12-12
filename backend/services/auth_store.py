@@ -117,7 +117,11 @@ class AuthStore:
                 import psycopg
                 from psycopg.rows import dict_row
 
-                conn = psycopg.connect(self.database_url, row_factory=dict_row)
+                conn = psycopg.connect(
+                    self.database_url,
+                    row_factory=dict_row,
+                    prepare_threshold=None,
+                )
             except ImportError:
                 import psycopg2
                 import psycopg2.extras
