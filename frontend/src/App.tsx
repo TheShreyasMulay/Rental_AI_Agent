@@ -50,6 +50,8 @@ import { PropertyMap } from './components/PropertyMap';
 import { FilterBar, UIFilterState } from './components/FilterBar';
 import { AnalyticsDashboard } from './components/AnalyticsDashboard';
 import { ShortlistView } from './components/ShortlistView';
+import { LandingPage } from './components/LandingPage';
+import { InfoPages, PublicPageId } from './components/InfoPages';
 
 const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:8000';
 
@@ -219,8 +221,27 @@ const App: React.FC = () => {
     }
   });
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authChecking, setAuthChecking] = useState<boolean>(() => {
+    try {
+      return Boolean(window.localStorage.getItem(AUTH_TOKEN_KEY));
+    } catch {
+      return false;
+    }
+  });
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<'login' | 'register'>('login');
+  const [publicPage, setPublicPage] = useState<PublicPageId | null>(() => {
+    const p = new URLSearchParams(window.location.search).get('page');
+    if (p === 'privacy' || p === 'terms' || p === 'about' || p === 'pricing' || p === 'contact') {
+      return p;
+    }
+    return null;
+  });
+
+  const navigatePublicPage = (next: PublicPageId | null) => {
+    setPublicPage(next);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   const cardRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const locationInputRef = useRef<HTMLInputElement | null>(null);
@@ -387,6 +408,7 @@ const App: React.FC = () => {
           }
         }
       }
+      setAuthChecking(false);
 
       const [healthRes, aiRes, jobsRes, cachedRes] = await Promise.all([
         axios.get(`${API_BASE}/health`),
@@ -418,6 +440,8 @@ const App: React.FC = () => {
       }
     } catch {
       setBackendOnline(false);
+    } finally {
+      setAuthChecking(false);
     }
   };
 
@@ -425,8 +449,20 @@ const App: React.FC = () => {
     loadInitialState();
   }, []);
 
-  // Sync URL query params for shareable / bookmarkable searches
+  // Sync URL query params for shareable / bookmarkable searches (workspace) or public pages
   useEffect(() => {
+    if (publicPage) {
+      const sp = new URLSearchParams();
+      sp.set('page', publicPage);
+      window.history.replaceState(null, '', `${window.location.pathname}?${sp.toString()}`);
+      return;
+    }
+    if (!authUser) {
+      if (window.location.search) {
+        window.history.replaceState(null, '', window.location.pathname);
+      }
+      return;
+    }
     const sp = new URLSearchParams();
     if (location) sp.set('q', location);
     if (minPrice) sp.set('min', minPrice);
@@ -438,7 +474,7 @@ const App: React.FC = () => {
     if (uiFilters.sortBy !== 'default') sp.set('sort', uiFilters.sortBy);
     const nextUrl = `${window.location.pathname}?${sp.toString()}`;
     window.history.replaceState(null, '', nextUrl);
-  }, [location, minPrice, maxPrice, bhk, radiusKm, activeTab, viewMode, uiFilters.sortBy]);
+  }, [authUser, publicPage, location, minPrice, maxPrice, bhk, radiusKm, activeTab, viewMode, uiFilters.sortBy]);
 
   // '/' keyboard shortcut focuses the search input
   useEffect(() => {
@@ -781,6 +817,73 @@ const App: React.FC = () => {
     }
   };
 
+  const openAuthModal = (mode: 'login' | 'register') => {
+    setAuthModalMode(mode);
+    setShowAuthModal(true);
+  };
+
+  const toggleAppTheme = () => {
+    setAppTheme((t) => (t === 'dark' ? 'light' : 'dark'));
+  };
+
+  if (publicPage) {
+    return (
+      <>
+        <InfoPages
+          page={publicPage}
+          onNavigate={navigatePublicPage}
+          appTheme={appTheme}
+          onToggleTheme={toggleAppTheme}
+          isAuthenticated={Boolean(authUser)}
+          onOpenAuth={openAuthModal}
+        />
+        <AuthModal
+          isOpen={showAuthModal}
+          onClose={() => setShowAuthModal(false)}
+          apiBase={API_BASE}
+          initialMode={authModalMode}
+          onAuthSuccess={(tok, usr) => {
+            setPublicPage(null);
+            handleAuthSuccess(tok, usr);
+          }}
+        />
+        <DocsModal isOpen={showDocsModal} onClose={() => setShowDocsModal(false)} />
+      </>
+    );
+  }
+
+  if (authChecking) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center gap-4">
+        <div className="w-12 h-12 rounded-full border-4 border-blue-500/20 border-t-blue-500 animate-spin" />
+        <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">Loading RentalAgent.ai...</p>
+      </div>
+    );
+  }
+
+  if (!authUser) {
+    return (
+      <>
+        <LandingPage
+          appTheme={appTheme}
+          onToggleTheme={toggleAppTheme}
+          onOpenAuth={openAuthModal}
+          onOpenDocs={() => setShowDocsModal(true)}
+          onOpenPage={navigatePublicPage}
+          backendOnline={backendOnline}
+        />
+        <AuthModal
+          isOpen={showAuthModal}
+          onClose={() => setShowAuthModal(false)}
+          apiBase={API_BASE}
+          initialMode={authModalMode}
+          onAuthSuccess={handleAuthSuccess}
+        />
+        <DocsModal isOpen={showDocsModal} onClose={() => setShowDocsModal(false)} />
+      </>
+    );
+  }
+
   return (
     <div className="min-h-screen flex flex-col overflow-x-hidden">
       {/* Sticky SaaS Top Navbar */}
@@ -891,7 +994,7 @@ const App: React.FC = () => {
               onClick={() => setAppTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
               aria-label={appTheme === 'dark' ? 'Switch to Day Theme' : 'Switch to Dark Theme'}
               title={appTheme === 'dark' ? 'Switch to Day Theme' : 'Switch to Dark Theme'}
-              className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-white/5 hover:bg-slate-200/80 dark:hover:bg-white/10 border border-slate-200 dark:border-white/10 text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              className="h-9 px-3 rounded-xl bg-sky-100/90 dark:bg-white/5 hover:bg-sky-200/80 dark:hover:bg-white/10 border border-sky-300/80 dark:border-white/10 text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
               {appTheme === 'dark' ? (
                 <>
@@ -907,7 +1010,7 @@ const App: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowDocsModal(true)}
-              className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-white/5 hover:bg-slate-200/80 dark:hover:bg-white/10 border border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap"
+              className="h-9 px-3 rounded-xl bg-slate-100 dark:bg-white/5 hover:bg-slate-200/80 dark:hover:bg-white/10 border border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap"
             >
               <BookOpen className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" /> Docs
             </button>
@@ -915,7 +1018,7 @@ const App: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowAiModal(true)}
-              className="px-3 py-1.5 rounded-xl bg-slate-900 text-white dark:bg-white dark:text-slate-950 hover:opacity-90 transition-colors text-xs font-bold flex items-center gap-1.5 shadow-md whitespace-nowrap"
+              className="h-9 px-3 rounded-xl bg-slate-900 text-white dark:bg-white dark:text-slate-950 hover:opacity-90 transition-colors text-xs font-bold flex items-center gap-1.5 shadow-md whitespace-nowrap"
             >
               <KeyRound className="w-3.5 h-3.5 text-purple-300 dark:text-purple-600" />
               AI Keys ({configuredCount})
@@ -923,7 +1026,7 @@ const App: React.FC = () => {
 
             {authUser ? (
               <div className="flex items-center gap-1.5 pl-1">
-                <div className="px-2.5 py-1.5 rounded-xl bg-blue-500/10 border border-blue-500/30 text-blue-700 dark:text-blue-300 text-xs font-semibold flex items-center gap-1.5 max-w-[140px]">
+                <div className="h-9 px-3 rounded-xl bg-blue-500/10 border border-blue-500/30 text-blue-700 dark:text-blue-300 text-xs font-semibold flex items-center gap-1.5 max-w-[140px]">
                   <User className="w-3.5 h-3.5 shrink-0" />
                   <span className="truncate">{authUser.name}</span>
                 </div>
@@ -932,7 +1035,7 @@ const App: React.FC = () => {
                   onClick={handleLogout}
                   aria-label="Sign out"
                   title="Sign out"
-                  className="p-1.5 rounded-xl bg-slate-100 dark:bg-white/5 hover:bg-rose-500/15 border border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-300 transition-colors"
+                  className="h-9 w-9 rounded-xl bg-slate-100 dark:bg-white/5 hover:bg-rose-500/15 border border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-300 flex items-center justify-center transition-colors"
                 >
                   <LogOut className="w-3.5 h-3.5" />
                 </button>
@@ -944,7 +1047,7 @@ const App: React.FC = () => {
                   setAuthModalMode('login');
                   setShowAuthModal(true);
                 }}
-                className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-md shadow-blue-600/20 whitespace-nowrap transition-colors"
+                className="h-9 px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-md shadow-blue-600/20 whitespace-nowrap transition-colors"
               >
                 <LogIn className="w-3.5 h-3.5" /> Sign In
               </button>
@@ -957,7 +1060,7 @@ const App: React.FC = () => {
               type="button"
               onClick={() => setAppTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
               aria-label={appTheme === 'dark' ? 'Switch to Day Theme' : 'Switch to Dark Theme'}
-              className="p-1.5 sm:p-2 rounded-xl bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-200"
+              className="p-1.5 sm:p-2 rounded-xl bg-sky-100/90 dark:bg-white/5 border border-sky-300/80 dark:border-white/10 text-slate-800 dark:text-slate-200"
             >
               {appTheme === 'dark' ? (
                 <Sun className="w-4 h-4 text-amber-400" />
@@ -1864,8 +1967,25 @@ const App: React.FC = () => {
         )}
       </main>
 
-      <footer className="max-w-[1440px] w-full mx-auto px-4 md:px-6 lg:px-8 py-6 border-t border-slate-200 dark:border-white/5 text-center text-slate-500 text-xs">
+      <footer className="max-w-[1440px] w-full mx-auto px-4 md:px-6 lg:px-8 py-6 border-t border-slate-200 dark:border-white/5 text-slate-500 text-xs flex flex-col sm:flex-row items-center justify-between gap-2">
         <p>RentalAgent.ai — SaaS Rental Discovery &amp; Analytics. Always verify properties before payment.</p>
+        <div className="flex flex-wrap items-center gap-4">
+          <button type="button" onClick={() => navigatePublicPage('privacy')} className="hover:text-blue-600 dark:hover:text-white">
+            Privacy Policy
+          </button>
+          <button type="button" onClick={() => navigatePublicPage('terms')} className="hover:text-blue-600 dark:hover:text-white">
+            Terms of Service
+          </button>
+          <button type="button" onClick={() => navigatePublicPage('pricing')} className="hover:text-blue-600 dark:hover:text-white">
+            Pricing
+          </button>
+          <button type="button" onClick={() => navigatePublicPage('about')} className="hover:text-blue-600 dark:hover:text-white">
+            About
+          </button>
+          <button type="button" onClick={() => navigatePublicPage('contact')} className="hover:text-blue-600 dark:hover:text-white">
+            Contact
+          </button>
+        </div>
       </footer>
 
       <AiSettingsModal
